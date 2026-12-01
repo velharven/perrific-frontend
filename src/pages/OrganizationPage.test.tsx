@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import OrganizationPage from './OrganizationPage';
 import { organizationApi } from '@/api/organizations';
+import { teamApi } from '@/api/teams';
 
 vi.mock('@/store/auth', () => ({
   useAuth: () => ({ user: { id: 'u1', name: 'User 1' } }),
@@ -16,9 +17,11 @@ vi.mock('@/api/organizations', () => ({
   organizationApi: {
     get: vi.fn(),
     update: vi.fn(),
+    connectTeams: vi.fn(),
     disconnectTeam: vi.fn(),
     addMember: vi.fn(),
     removeMember: vi.fn(),
+    sendTask: vi.fn(),
   },
 }));
 
@@ -64,12 +67,24 @@ const mockOrgData = {
         id: 't-1',
         name: 'Backend Core Team',
         avatarUrl: null,
+        members: [
+          {
+            id: 'tm-1',
+            teamId: 't-1',
+            userId: 'u-be',
+            role: 'MEMBER' as const,
+            user: { id: 'u-be', name: 'Dewi Backend', email: 'dewi@purrific.test', avatarUrl: null },
+          },
+        ],
         projects: [
           {
             id: 'p1',
             teamId: 't-1',
             name: 'API V2 Gateway',
             status: 'ACTIVE' as const,
+            columns: [
+              { id: 'col-1', projectId: 'p1', name: 'Backlog', color: '#8A8F98', order: 0, createdAt: '' },
+            ],
           },
         ],
       },
@@ -348,5 +363,62 @@ describe('OrganizationPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Org Testing Updated')).toBeTruthy();
     });
+  });
+
+  it('opens ConnectTeamModal with multi-select cards when clicking Hubungkan Tim', async () => {
+    vi.mocked(organizationApi.get).mockResolvedValue(mockOrgData);
+    vi.mocked(teamApi.listMyTeams).mockResolvedValue([
+      {
+        id: 't-2',
+        name: 'Frontend Guild',
+        members: [{ id: 'tm-2', userId: 'u1', teamId: 't-2', role: 'ADMIN' }],
+        projects: [],
+      },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Org Testing')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Tim Terhubung/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Hubungkan Tim/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Hubungkan Tim ke Organisasi')).toBeTruthy();
+      expect(screen.getByText('Frontend Guild')).toBeTruthy();
+    });
+  });
+
+  it('opens SendTaskModal with team-first selection and displays connected team members', async () => {
+    vi.mocked(organizationApi.get).mockResolvedValue(mockOrgData);
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Org Testing')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Kirim Task$/i }));
+
+    const teamSelect = screen.getByRole('combobox', { name: /Tim Terhubung/i }) as HTMLSelectElement;
+    expect(teamSelect.value).toBe('');
+    expect(screen.queryByText('Dewi Backend')).toBeNull();
+
+    fireEvent.change(teamSelect, { target: { value: 't-1' } });
+    expect(screen.getByText('Dewi Backend')).toBeTruthy();
   });
 });

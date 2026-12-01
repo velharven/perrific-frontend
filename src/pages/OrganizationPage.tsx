@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { organizationApi } from '@/api/organizations';
-import { teamApi } from '@/api/teams';
 import { useAuth } from '@/store/auth';
 import { useTrash } from '@/hooks/useNavLabels';
 import { showToast } from '@/components/ui/Toast';
 import Avatar from '@/components/ui/Avatar';
 import ProposeProjectModal from '@/components/organization/ProposeProjectModal';
 import SendTaskModal from '@/components/organization/SendTaskModal';
+import ConnectTeamModal from '@/components/organization/ConnectTeamModal';
 import EditOrganizationModal from '@/components/organization/EditOrganizationModal';
-import ModalShell from '@/components/ui/ModalShell';
 import {
   Building2,
   Plus,
@@ -25,7 +24,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { ListCardsSkeleton } from '@/components/ui/loading';
-import type { Organization, Team } from '@/types';
+import type { Organization } from '@/types';
 
 type ProposalStatusFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
 type TaskStatusFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -62,11 +61,6 @@ export default function OrganizationPage() {
   const [addMemberEmail, setAddMemberEmail] = useState('');
   const [addingMember, setAddingMember] = useState(false);
 
-  // Teams available to connect
-  const [myTeams, setMyTeams] = useState<Team[]>([]);
-  const [loadingConnectTeams, setLoadingConnectTeams] = useState(false);
-  const [connectingTeamId, setConnectingTeamId] = useState('');
-
   const reload = useCallback(async () => {
     if (!orgId) return;
     try {
@@ -83,26 +77,6 @@ export default function OrganizationPage() {
     void reload();
   }, [reload]);
 
-  useEffect(() => {
-    if (connectTeamOpen) {
-      setLoadingConnectTeams(true);
-      teamApi
-        .listMyTeams()
-        .then((teams) => {
-          const connectedIds = new Set((org?.connectedTeams ?? []).map((ct) => ct.teamId));
-          const available = teams.filter((t) => !trashedTeamIds.has(t.id) && !connectedIds.has(t.id));
-          setMyTeams(available);
-          if (available.length > 0) setConnectingTeamId(available[0].id);
-          else setConnectingTeamId('');
-        })
-        .catch(() => {
-          setMyTeams([]);
-          setConnectingTeamId('');
-        })
-        .finally(() => setLoadingConnectTeams(false));
-    }
-  }, [connectTeamOpen, org?.connectedTeams, trashedTeamIds]);
-
   const visibleConnectedTeams = useMemo(
     () => (org?.connectedTeams ?? []).filter((ct) => !trashedTeamIds.has(ct.teamId)),
     [org?.connectedTeams, trashedTeamIds],
@@ -113,7 +87,9 @@ export default function OrganizationPage() {
       visibleConnectedTeams.map((ct) => ({
         id: ct.team?.id ?? ct.teamId,
         name: ct.team?.name ?? 'Tim',
+        avatarUrl: ct.team?.avatarUrl ?? null,
         projects: ct.team?.projects ?? [],
+        members: ct.team?.members ?? [],
       })),
     [visibleConnectedTeams],
   );
@@ -202,20 +178,6 @@ export default function OrganizationPage() {
         </button>
       </div>
     );
-  }
-
-  async function handleConnectTeam(e: React.FormEvent) {
-    e.preventDefault();
-    if (!orgId || !connectingTeamId) return;
-    try {
-      await organizationApi.connectTeam(orgId, connectingTeamId);
-      showToast('Tim berhasil dihubungkan ke organisasi.');
-      setConnectTeamOpen(false);
-      void reload();
-    } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      showToast(msg || 'Gagal menghubungkan tim.');
-    }
   }
 
   async function handleDisconnectTeam(teamId: string, teamName: string) {
@@ -1110,45 +1072,16 @@ export default function OrganizationPage() {
 
       {/* Modal Hubungkan Tim */}
       {connectTeamOpen && (
-        <ModalShell label="Hubungkan Tim" onClose={() => setConnectTeamOpen(false)}>
-          <form onSubmit={handleConnectTeam} className="w-full max-w-sm space-y-4">
-            <h2 className="font-manrope text-base font-bold text-perrific-graphite">Hubungkan Tim ke Organisasi</h2>
-            <p className="text-xs text-gray-400">Pilih tim yang akan menerima usulan project & task dari organisasi ini.</p>
-            {loadingConnectTeams ? (
-              <p className="text-xs text-gray-400">Memuat tim...</p>
-            ) : myTeams.length === 0 ? (
-              <p className="text-xs text-gray-400">Tidak ada tim yang tersedia untuk dihubungkan.</p>
-            ) : (
-              <select
-                value={connectingTeamId}
-                onChange={(e) => setConnectingTeamId(e.target.value)}
-                className="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs text-perrific-graphite focus:outline-none"
-              >
-                {myTeams.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setConnectTeamOpen(false)}
-                className="rounded-xl px-3.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={!connectingTeamId}
-                className="rounded-xl bg-perrific-violet px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-perrific-violet/90 disabled:opacity-50 cursor-pointer"
-              >
-                Hubungkan
-              </button>
-            </div>
-          </form>
-        </ModalShell>
+        <ConnectTeamModal
+          organizationId={org.id}
+          connectedTeamIds={visibleConnectedTeams.map((ct) => ct.teamId)}
+          trashedTeamIds={trashedTeamIds}
+          onClose={() => setConnectTeamOpen(false)}
+          onConnected={() => {
+            setConnectTeamOpen(false);
+            void reload();
+          }}
+        />
       )}
     </div>
   );

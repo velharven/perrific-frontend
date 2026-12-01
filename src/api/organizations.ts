@@ -11,6 +11,8 @@ export const organizationApi = {
   remove: (id: string) => api.delete<{ message: string }>(`/organizations/${id}`).then((r) => r.data),
   connectTeam: (id: string, teamId: string) =>
     api.post<{ data: OrganizationTeam }>(`/organizations/${id}/teams`, { teamId }).then((r) => r.data.data),
+  connectTeams: (id: string, teamIds: string[]) =>
+    api.post<{ data: OrganizationTeam[] }>(`/organizations/${id}/teams`, { teamIds }).then((r) => r.data.data),
   disconnectTeam: (id: string, teamId: string) =>
     api.delete<{ message: string }>(`/organizations/${id}/teams/${teamId}`).then((r) => r.data),
   addMember: (id: string, email: string) =>
@@ -23,10 +25,12 @@ export const organizationApi = {
     id: string,
     body: {
       projectId: string;
+      columnId?: string;
       title: string;
       description?: string;
       priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
       dueDate?: string;
+      assigneeIds?: string[];
     },
   ) => api.post<{ data: Task }>(`/organizations/${id}/send-task`, body).then((r) => r.data.data),
 };

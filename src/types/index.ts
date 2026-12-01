@@ -54,6 +54,7 @@ export interface Team {
   inviteExpiresAt?: string | null;
   canManageInvite?: boolean;
   members?: TeamMember[];
+  projects?: (Project & { columns?: Pick<BoardColumn, 'id' | 'name' | 'color' | 'order'>[] })[];
 }
 
 export interface TeamMember {
@@ -386,7 +387,10 @@ export interface OrganizationTeam {
   organizationId: string;
   teamId: string;
   createdAt: string;
-  team: Team & { projects?: Project[] };
+  team: Team & {
+    projects?: (Project & { columns?: Pick<BoardColumn, 'id' | 'name' | 'color' | 'order'>[] })[];
+    members?: TeamMember[];
+  };
 }
 
 export interface ProjectProposal {
