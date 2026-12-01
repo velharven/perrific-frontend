@@ -2633,19 +2633,21 @@ function SidebarContent({
           </div>,
           document.body,
         )}
-      {ctxMenu && (
-        <div
-          id="sidebar-ctx-menu"
-          ref={ctxMenuRef}
-          role="menu"
-          aria-label="Opsi tab"
-          className="nice-scroll fixed z-50 min-w-[190px] overflow-y-auto rounded-xl border border-gray-200 bg-white py-1 shadow-[0_8px_24px_rgba(26,26,30,0.14)]"
-          style={{
-            left: ctxMenuPos?.x ?? ctxMenu.x,
-            top: ctxMenuPos?.y ?? ctxMenu.y,
-            maxHeight: 'calc(100vh - 16px)',
-          }}
-        >
+      {ctxMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            id="sidebar-ctx-menu"
+            ref={ctxMenuRef}
+            role="menu"
+            aria-label="Opsi tab"
+            className="nice-scroll fixed z-[70] min-w-[190px] overflow-y-auto rounded-xl border border-gray-200 bg-white py-1 shadow-[0_8px_24px_rgba(26,26,30,0.14)]"
+            style={{
+              left: ctxMenuPos?.x ?? ctxMenu.x,
+              top: ctxMenuPos?.y ?? ctxMenu.y,
+              maxHeight: 'calc(100vh - 16px)',
+            }}
+          >
           {ctxMenu.view === 'icons' ? (
             <div className="p-2">
               <p className="px-1 pb-1.5 font-mono text-[11px] tracking-widest text-perrific-wood">PILIH IKON</p>
@@ -2986,8 +2988,9 @@ function SidebarContent({
               )}
             </>
           )}
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
       {trashOpen && (
         <ModalShell label="Sampah" zClass="z-40" onClose={() => setTrashOpen(false)}>
           <div className="mb-1 flex items-center justify-between px-1">
