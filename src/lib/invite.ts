@@ -1,7 +1,9 @@
-// Helper invite tim: dipakai di semua tempat tampil kode (settings tim,
-// settings project, tab Team) agar teks + link konsisten.
-export function buildJoinLink(code: string): string {
-  return `${window.location.origin}/join/${code}`;
+// Helper invite tim: dipakai di semua tempat tampil link invite (settings tim,
+// settings project, tab Team, tab Anggota) agar teks + link konsisten.
+export function buildJoinLink(token: string | null | undefined): string {
+  const cleaned = token?.trim();
+  if (!cleaned) return '';
+  return `${window.location.origin}/join/${encodeURIComponent(cleaned)}`;
 }
 
 export function formatExpiryText(iso: string | null | undefined): string {

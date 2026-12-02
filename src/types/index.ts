@@ -122,7 +122,7 @@ export const PERMISSION_META: { key: PermissionKey; label: string; desc: string 
   { key: 'task.approve', label: 'Setujui task', desc: 'Menyetujui/menolak usulan task' },
   { key: 'member.approve', label: 'Setujui anggota', desc: 'Menerima/menolak permintaan bergabung' },
   { key: 'column.manage', label: 'Kelola kolom', desc: 'Tambah/ubah/hapus kolom board' },
-  { key: 'invite.manage', label: 'Kelola invite', desc: 'Atur link, expiry, kode baru' },
+  { key: 'invite.manage', label: 'Kelola invite', desc: 'Atur link, expiry, link baru' },
   { key: 'project.manage', label: 'Atur project', desc: 'Ubah nama, deskripsi, status, hapus' },
   { key: 'role.manage', label: 'Kelola role', desc: 'Atur role dan jabatan anggota' },
 ];
@@ -354,6 +354,33 @@ export interface TaskActivity {
   targetUser?: Pick<User, 'id' | 'name' | 'avatarUrl'> | null;
 }
 
+export type OrganizationPermissionKey =
+  | 'proposal.create'
+  | 'task.send'
+  | 'team.manage'
+  | 'member.manage'
+  | 'org.manage'
+  | 'role.manage';
+
+export const ORG_PERMISSION_META: { key: OrganizationPermissionKey; label: string; desc: string }[] = [
+  { key: 'proposal.create', label: 'Usulkan project', desc: 'Mengusulkan project baru ke tim terhubung' },
+  { key: 'task.send', label: 'Kirim task', desc: 'Mengirim task ke project tim terhubung' },
+  { key: 'team.manage', label: 'Kelola tim', desc: 'Menghubungkan & memutuskan tim terhubung' },
+  { key: 'member.manage', label: 'Kelola anggota', desc: 'Menambah & mengeluarkan anggota organisasi' },
+  { key: 'org.manage', label: 'Atur organisasi', desc: 'Mengubah foto, nama, dan deskripsi organisasi' },
+  { key: 'role.manage', label: 'Kelola role', desc: 'Mengatur role dan jabatan anggota' },
+];
+
+export interface OrganizationRole {
+  id: string;
+  organizationId: string;
+  name: string;
+  system: string | null;
+  permissions: OrganizationPermissionKey[];
+  createdAt: string;
+  _count?: { members: number };
+}
+
 export interface Organization {
   id: string;
   name: string;
@@ -364,6 +391,7 @@ export interface Organization {
   createdAt: string;
   updatedAt: string;
   members?: OrganizationMember[];
+  roles?: OrganizationRole[];
   connectedTeams?: OrganizationTeam[];
   projectProposals?: ProjectProposal[];
   tasks?: Task[];
@@ -378,6 +406,8 @@ export interface OrganizationMember {
   organizationId: string;
   userId: string;
   role: TeamRole;
+  roleId?: string | null;
+  orgRole?: Pick<OrganizationRole, 'id' | 'name' | 'system' | 'permissions'> | null;
   joinedAt: string;
   user?: User;
 }

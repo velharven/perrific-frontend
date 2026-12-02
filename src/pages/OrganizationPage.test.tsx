@@ -5,26 +5,44 @@ import OrganizationPage from './OrganizationPage';
 import { organizationApi } from '@/api/organizations';
 import { teamApi } from '@/api/teams';
 import { APP_SIDEBAR_EVENT } from '@/components/layout/AppLayout';
+import { notifyOrganizationsChanged } from '@/hooks/useNavLabels';
+import { showToast } from '@/components/ui/Toast';
+import type { OrganizationRole } from '@/types';
 
 const mockUseAuth = vi.fn();
+const mockRestoreTrash = vi.fn();
+const mockShowOrg = vi.fn();
 
 vi.mock('@/store/auth', () => ({
   useAuth: () => mockUseAuth(),
 }));
 
+vi.mock('@/components/ui/Toast', () => ({
+  showToast: vi.fn(),
+}));
+
 vi.mock('@/hooks/useNavLabels', () => ({
-  useTrash: () => ({ items: [] }),
+  useTrash: () => ({ items: [], restore: mockRestoreTrash }),
+  useHiddenOrgs: () => ({ hidden: [], show: mockShowOrg }),
+  ORGANIZATIONS_CHANGED_EVENT: 'organizations-changed',
+  notifyOrganizationsChanged: vi.fn(),
 }));
 
 vi.mock('@/api/organizations', () => ({
   organizationApi: {
     get: vi.fn(),
     update: vi.fn(),
+    remove: vi.fn(),
     connectTeams: vi.fn(),
     disconnectTeam: vi.fn(),
     addMember: vi.fn(),
     removeMember: vi.fn(),
     sendTask: vi.fn(),
+    listRoles: vi.fn(),
+    createRole: vi.fn(),
+    updateRole: vi.fn(),
+    deleteRole: vi.fn(),
+    setMemberRole: vi.fn(),
   },
 }));
 
@@ -169,11 +187,49 @@ const mockOrgData = {
   ],
 };
 
+const mockRoles: OrganizationRole[] = [
+  {
+    id: 'r-admin',
+    organizationId: 'org-1',
+    name: 'Admin',
+    system: 'ADMIN',
+    permissions: [
+      'proposal.create',
+      'task.send',
+      'team.manage',
+      'member.manage',
+      'org.manage',
+      'role.manage',
+    ],
+    createdAt: '2026-01-01',
+    _count: { members: 1 },
+  },
+  {
+    id: 'r-asisten',
+    organizationId: 'org-1',
+    name: 'Asisten',
+    system: null,
+    permissions: ['proposal.create', 'task.send', 'team.manage', 'member.manage'],
+    createdAt: '2026-01-01',
+    _count: { members: 0 },
+  },
+  {
+    id: 'r-member',
+    organizationId: 'org-1',
+    name: 'Member',
+    system: null,
+    permissions: [],
+    createdAt: '2026-01-01',
+    _count: { members: 1 },
+  },
+];
+
 describe('OrganizationPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.removeItem('purrific:sidebar-collapsed');
     mockUseAuth.mockReturnValue({ user: { id: 'u1', name: 'User 1' } });
+    vi.mocked(organizationApi.listRoles).mockResolvedValue(mockRoles);
   });
 
   afterEach(() => {
@@ -325,49 +381,83 @@ describe('OrganizationPage', () => {
     expect(screen.queryByText('Fix Auth Rate Limiting')).toBeNull();
   });
 
-  it('allows editing organization profile via EditOrganizationModal', async () => {
-    vi.mocked(organizationApi.get).mockResolvedValue(mockOrgData);
+  it('opens OrganizationSettingsModal from bottom pill navigator, edits profile, and handles permanent deletion', async () => {
+    vi.mocked(organizationApi.get).mockResolvedValue({
+      ...mockOrgData,
+      roles: mockRoles,
+    });
     vi.mocked(organizationApi.update).mockResolvedValue({
       ...mockOrgData,
       name: 'Org Testing Updated',
       description: 'Deskripsi baru yang diperbarui',
     });
+    vi.mocked(organizationApi.remove).mockResolvedValue({ message: 'Organisasi dihapus' });
 
     render(
       <MemoryRouter initialEntries={['/org/org-1']}>
         <Routes>
           <Route path="/org/:orgId" element={<OrganizationPage />} />
+          <Route path="/notes" element={<div data-testid="notes-home">Notes Home</div>} />
         </Routes>
       </MemoryRouter>,
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Org Testing')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
     });
 
-    // Buka modal Pengaturan
-    const settingsBtn = screen.getByRole('button', { name: /Pengaturan/i });
+    // Tombol Pengaturan tidak lagi berada di header card, melainkan di bottom pill navigator
+    const headerCard = screen.getByRole('heading', { name: 'Org Testing' }).closest('div.rounded-2xl')!;
+    expect(within(headerCard as HTMLElement).queryByRole('button', { name: /Pengaturan/i })).toBeNull();
+
+    const pill = screen.getByRole('tablist', { name: 'Navigasi organisasi' });
+    expect(within(pill).getAllByRole('tab')).toHaveLength(4);
+    const settingsBtn = within(pill).getByRole('button', { name: /Pengaturan/i });
     fireEvent.click(settingsBtn);
 
-    expect(screen.getByText('Edit Profil Organisasi')).toBeTruthy();
+    const dialog = screen.getByRole('dialog', { name: 'Pengaturan Organisasi' });
+    expect(within(dialog).getByRole('tab', { name: 'General' })).toBeTruthy();
+    expect(within(dialog).getByRole('tab', { name: 'Role' })).toBeTruthy();
 
-    // Ubah nama organisasi
-    const nameInput = screen.getByLabelText(/Nama Organisasi/i);
-    fireEvent.change(nameInput, { target: { value: 'Org Testing Updated' } });
+    // Ubah nama & deskripsi di tab General
+    fireEvent.change(within(dialog).getByLabelText(/Nama organisasi/i), {
+      target: { value: 'Org Testing Updated' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Deskripsi/i), {
+      target: { value: 'Deskripsi baru yang diperbarui' },
+    });
 
-    // Submit form
-    const saveBtn = screen.getByRole('button', { name: /Simpan Perubahan/i });
-    fireEvent.click(saveBtn);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Simpan' }));
 
     await waitFor(() => {
       expect(organizationApi.update).toHaveBeenCalledWith('org-1', {
         name: 'Org Testing Updated',
-        description: 'Deskripsi uji organisasi',
+        description: 'Deskripsi baru yang diperbarui',
       });
     });
 
     await waitFor(() => {
-      expect(screen.getByText('Org Testing Updated')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Org Testing Updated' })).toBeTruthy();
+    });
+
+    // Beralih ke tab Role memanggil listRoles
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Role' }));
+    await waitFor(() => {
+      expect(organizationApi.listRoles).toHaveBeenCalledWith('org-1');
+    });
+
+    // Kembali ke General lalu Hapus organisasi -> bersihkan trash/hidden & navigasi ke /notes
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'General' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Hapus organisasi/i }));
+    const confirmDialog = screen.getByRole('alertdialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Hapus' }));
+
+    await waitFor(() => {
+      expect(organizationApi.remove).toHaveBeenCalledWith('org-1');
+      expect(mockRestoreTrash).toHaveBeenCalledWith('org', 'org-1');
+      expect(mockShowOrg).toHaveBeenCalledWith('org-1');
+      expect(notifyOrganizationsChanged).toHaveBeenCalled();
+      expect(screen.getByTestId('notes-home')).toBeTruthy();
     });
   });
 
@@ -685,5 +775,558 @@ describe('OrganizationPage', () => {
     expect(screen.getByText('Admin Purrific')).toBeTruthy();
     expect(screen.getByText('Member Purrific')).toBeTruthy();
     expect(screen.getByText('Tanpa Username Panjang Sekali')).toBeTruthy();
+  });
+
+  it('renders organization avatarUrl in header and reloads when organizations-changed event fires', async () => {
+    vi.mocked(organizationApi.get)
+      .mockResolvedValueOnce({
+        ...mockOrgData,
+        avatarUrl: 'https://example.com/org-avatar.png',
+      })
+      .mockResolvedValueOnce({
+        ...mockOrgData,
+        name: 'Org Updated From Sidebar',
+        avatarUrl: null,
+      });
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const avatarImg = (await screen.findByRole('img', { name: 'Org Testing' })) as HTMLImageElement;
+    expect(avatarImg.src).toBe('https://example.com/org-avatar.png');
+
+    await act(async () => {
+      window.dispatchEvent(new Event('organizations-changed'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Org Updated From Sidebar')).toBeTruthy();
+    });
+    expect(screen.queryByRole('img', { name: 'Org Updated From Sidebar' })).toBeNull();
+  });
+
+  it('allows role.manage user to change other member roles via dropdown in Anggota tab while keeping creator and self static', async () => {
+    const orgWithRoles = {
+      ...mockOrgData,
+      roles: mockRoles,
+      members: [
+        {
+          ...mockOrgData.members[0],
+          roleId: 'r-admin',
+          orgRole: {
+            id: 'r-admin',
+            name: 'Admin',
+            system: 'ADMIN',
+            permissions: mockRoles[0].permissions,
+          },
+        },
+        {
+          ...mockOrgData.members[1],
+          roleId: 'r-member',
+          orgRole: {
+            id: 'r-member',
+            name: 'Member',
+            system: null,
+            permissions: [],
+          },
+        },
+        {
+          id: 'm3',
+          organizationId: 'org-1',
+          userId: 'u3',
+          role: 'MEMBER' as const,
+          roleId: 'r-asisten',
+          orgRole: {
+            id: 'r-asisten',
+            name: 'Asisten',
+            system: null,
+            permissions: mockRoles[1].permissions,
+          },
+          joinedAt: '2026-01-02',
+          user: {
+            id: 'u3',
+            name: 'Role Manager',
+            username: 'role.mgr',
+            email: 'rm@purrific.test',
+          },
+        },
+      ],
+    };
+
+    // Uji dengan user u3 yang memiliki role custom dengan izin role.manage saja
+    const roleOnlyCustom = {
+      id: 'r-rm',
+      organizationId: 'org-1',
+      name: 'Pengatur Role',
+      system: null,
+      permissions: ['role.manage' as const],
+      createdAt: '2026-01-01',
+      _count: { members: 1 },
+    };
+    const customOrg = {
+      ...orgWithRoles,
+      roles: [...mockRoles, roleOnlyCustom],
+      members: orgWithRoles.members.map((m) =>
+        m.userId === 'u3'
+          ? {
+              ...m,
+              roleId: 'r-rm',
+              orgRole: {
+                id: 'r-rm',
+                name: 'Pengatur Role',
+                system: null,
+                permissions: ['role.manage' as const],
+              },
+            }
+          : m,
+      ),
+    };
+
+    mockUseAuth.mockReturnValue({ user: { id: 'u3', name: 'Role Manager' } });
+    vi.mocked(organizationApi.get).mockResolvedValue(customOrg);
+    vi.mocked(organizationApi.setMemberRole).mockResolvedValue({
+      ...orgWithRoles.members[1],
+      roleId: 'r-asisten',
+      orgRole: {
+        id: 'r-asisten',
+        name: 'Asisten',
+        system: null,
+        permissions: mockRoles[1].permissions,
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
+    });
+
+    // Pengatur role melihat tombol Pengaturan di pill navigator (tab Role terbuka langsung)
+    const pill = screen.getByRole('tablist', { name: 'Navigasi organisasi' });
+    expect(within(pill).getAllByRole('tab')).toHaveLength(4);
+    expect(within(pill).getByRole('button', { name: /Pengaturan/i })).toBeTruthy();
+
+    fireEvent.click(within(pill).getByRole('tab', { name: /^Anggota$/i }));
+
+    // Creator (u1) & self (u3) tetap badge statis, hanya u2 yang punya dropdown role
+    expect(screen.queryByRole('combobox', { name: /Admin Purrific/i })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /Role Manager/i })).toBeNull();
+
+    const memberSelect = screen.getByRole('combobox', { name: /Role Member Purrific/i }) as HTMLSelectElement;
+    expect(memberSelect.value).toBe('r-member');
+
+    fireEvent.change(memberSelect, { target: { value: 'r-asisten' } });
+
+    await waitFor(() => {
+      expect(organizationApi.setMemberRole).toHaveBeenCalledWith('org-1', 'u2', 'r-asisten');
+      expect(notifyOrganizationsChanged).toHaveBeenCalled();
+    });
+
+    await waitFor(() => {
+      expect((screen.getByRole('combobox', { name: /Role Member Purrific/i }) as HTMLSelectElement).value).toBe(
+        'r-asisten',
+      );
+    });
+
+    // Pencarian anggota berdasarkan nama orgRole
+    const searchInput = screen.getByPlaceholderText(/Cari anggota/i);
+    fireEvent.change(searchInput, { target: { value: 'Pengatur Role' } });
+    expect(screen.getByText('Role Manager')).toBeTruthy();
+    expect(screen.queryByText('Member Purrific')).toBeNull();
+  });
+
+  it('enforces UI permission parity for view-only Member vs Asisten vs org.manage custom role', async () => {
+    const orgWithRoles = {
+      ...mockOrgData,
+      roles: mockRoles,
+      members: [
+        {
+          ...mockOrgData.members[0],
+          roleId: 'r-admin',
+          orgRole: {
+            id: 'r-admin',
+            name: 'Admin',
+            system: 'ADMIN',
+            permissions: mockRoles[0].permissions,
+          },
+        },
+        {
+          ...mockOrgData.members[1],
+          roleId: 'r-member',
+          orgRole: {
+            id: 'r-member',
+            name: 'Member',
+            system: null,
+            permissions: [],
+          },
+        },
+        {
+          id: 'm3',
+          organizationId: 'org-1',
+          userId: 'u3',
+          role: 'MEMBER' as const,
+          roleId: 'r-asisten',
+          orgRole: {
+            id: 'r-asisten',
+            name: 'Asisten',
+            system: null,
+            permissions: mockRoles[1].permissions,
+          },
+          joinedAt: '2026-01-02',
+          user: {
+            id: 'u3',
+            name: 'Asisten Purrific',
+            username: 'asisten.purrific',
+            email: 'asisten@purrific.test',
+          },
+        },
+      ],
+    };
+
+    // 1. View-only Member (u2): seluruh tombol aksi & Pengaturan & role dropdown disembunyikan
+    mockUseAuth.mockReturnValue({ user: { id: 'u2', name: 'Member Purrific' } });
+    vi.mocked(organizationApi.get).mockResolvedValue(orgWithRoles);
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
+    });
+
+    expect(screen.queryByRole('button', { name: /Usulkan Project/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Kirim Task/i })).toBeNull();
+    const memberPill = screen.getByRole('tablist', { name: 'Navigasi organisasi' });
+    expect(within(memberPill).getAllByRole('tab')).toHaveLength(4);
+    expect(within(memberPill).queryByRole('button', { name: /Pengaturan/i })).toBeNull();
+
+    fireEvent.click(within(memberPill).getByRole('tab', { name: /Task Terkirim/i }));
+    expect(screen.queryByRole('button', { name: /Kirim Task/i })).toBeNull();
+
+    fireEvent.click(within(memberPill).getByRole('tab', { name: /Tim Terhubung/i }));
+    expect(screen.queryByRole('button', { name: /Hubungkan Tim/i })).toBeNull();
+    expect(screen.queryByTitle('Putuskan hubungan tim')).toBeNull();
+
+    fireEvent.click(within(memberPill).getByRole('tab', { name: /^Anggota$/i }));
+    expect(screen.queryByRole('button', { name: /Tambah Anggota/i })).toBeNull();
+    expect(screen.queryByTitle('Keluarkan anggota')).toBeNull();
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0);
+
+    unmount();
+
+    // 2. Asisten (u3): melihat Usulkan Project, Kirim Task, Hubungkan Tim, Tambah Anggota, tapi TIDAK Pengaturan / role dropdown
+    mockUseAuth.mockReturnValue({ user: { id: 'u3', name: 'Asisten Purrific' } });
+    const { unmount: unmountAsisten } = render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
+    });
+
+    expect(screen.getByRole('button', { name: /^Usulkan Project$/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Kirim Task$/i })).toBeTruthy();
+    const asistenPill = screen.getByRole('tablist', { name: 'Navigasi organisasi' });
+    expect(within(asistenPill).queryByRole('button', { name: /Pengaturan/i })).toBeNull();
+
+    fireEvent.click(within(asistenPill).getByRole('tab', { name: /Tim Terhubung/i }));
+    expect(screen.getByRole('button', { name: /Hubungkan Tim/i })).toBeTruthy();
+    expect(screen.getByTitle('Putuskan hubungan tim')).toBeTruthy();
+
+    fireEvent.click(within(asistenPill).getByRole('tab', { name: /^Anggota$/i }));
+    expect(screen.getByRole('button', { name: /Tambah Anggota/i })).toBeTruthy();
+    expect(screen.getByTitle('Keluarkan anggota')).toBeTruthy();
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0);
+
+    unmountAsisten();
+
+    // 3. Role custom dengan org.manage saja: Pengaturan muncul di pill, hanya tab General (tanpa Role & Hapus organisasi)
+    const orgManageOrg = {
+      ...orgWithRoles,
+      members: orgWithRoles.members.map((m) =>
+        m.userId === 'u3'
+          ? {
+              ...m,
+              roleId: 'r-orgmgr',
+              orgRole: {
+                id: 'r-orgmgr',
+                name: 'Editor Profil',
+                system: null,
+                permissions: ['org.manage' as const],
+              },
+            }
+          : m,
+      ),
+    };
+    mockUseAuth.mockReturnValue({ user: { id: 'u3', name: 'Editor Profil' } });
+    vi.mocked(organizationApi.get).mockResolvedValue(orgManageOrg);
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
+    });
+
+    const orgMgrPill = screen.getByRole('tablist', { name: 'Navigasi organisasi' });
+    fireEvent.click(within(orgMgrPill).getByRole('button', { name: /Pengaturan/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Pengaturan Organisasi' });
+    expect(within(dialog).getByRole('tab', { name: 'General' })).toBeTruthy();
+    expect(within(dialog).queryByRole('tab', { name: 'Role' })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /Hapus organisasi/i })).toBeNull();
+  });
+
+  it('keeps member role selects independently disabled during concurrent updates and updates _count.members accurately', async () => {
+    const rolesForConcurrent: OrganizationRole[] = [
+      { ...mockRoles[0], _count: { members: 1 } },
+      { ...mockRoles[1], _count: { members: 0 } },
+      { ...mockRoles[2], _count: { members: 2 } },
+    ];
+    const orgConcurrent = {
+      ...mockOrgData,
+      roles: rolesForConcurrent,
+      members: [
+        {
+          ...mockOrgData.members[0],
+          roleId: 'r-admin',
+          orgRole: {
+            id: 'r-admin',
+            name: 'Admin',
+            system: 'ADMIN',
+            permissions: mockRoles[0].permissions,
+          },
+        },
+        {
+          ...mockOrgData.members[1],
+          roleId: 'r-member',
+          orgRole: {
+            id: 'r-member',
+            name: 'Member',
+            system: null,
+            permissions: [],
+          },
+        },
+        {
+          id: 'm4',
+          organizationId: 'org-1',
+          userId: 'u4',
+          role: 'MEMBER' as const,
+          roleId: 'r-member',
+          orgRole: {
+            id: 'r-member',
+            name: 'Member',
+            system: null,
+            permissions: [],
+          },
+          joinedAt: '2026-01-03',
+          user: {
+            id: 'u4',
+            name: 'Member Kedua',
+            username: 'member.kedua',
+            email: 'member2@purrific.test',
+          },
+        },
+      ],
+    };
+
+    let resolveU2!: (value: any) => void;
+    let resolveU4!: (value: any) => void;
+    vi.mocked(organizationApi.get).mockResolvedValue(orgConcurrent);
+    vi.mocked(organizationApi.listRoles).mockReturnValue(new Promise(() => {}));
+    vi.mocked(organizationApi.setMemberRole)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveU2 = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveU4 = resolve; }));
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Anggota$/i }));
+
+    const selectU2 = screen.getByRole('combobox', { name: /Ubah role Member Purrific/i }) as HTMLSelectElement;
+    const selectU4 = screen.getByRole('combobox', { name: /Ubah role Member Kedua/i }) as HTMLSelectElement;
+
+    // Start first update on u2: only u2 select is disabled
+    fireEvent.change(selectU2, { target: { value: 'r-asisten' } });
+    expect(selectU2.disabled).toBe(true);
+    expect(selectU4.disabled).toBe(false);
+
+    // Start concurrent update on u4: both selects are independently disabled
+    fireEvent.change(selectU4, { target: { value: 'r-asisten' } });
+    expect(selectU2.disabled).toBe(true);
+    expect(selectU4.disabled).toBe(true);
+
+    // Resolve u2 first: u2 becomes enabled with r-asisten while u4 remains disabled
+    await act(async () => {
+      resolveU2({
+        ...orgConcurrent.members[1],
+        roleId: 'r-asisten',
+        orgRole: {
+          id: 'r-asisten',
+          name: 'Asisten',
+          system: null,
+          permissions: mockRoles[1].permissions,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(selectU2.disabled).toBe(false);
+      expect(selectU2.value).toBe('r-asisten');
+    });
+    expect(selectU4.disabled).toBe(true);
+
+    // Resolve u4 second: both now have r-asisten
+    await act(async () => {
+      resolveU4({
+        ...orgConcurrent.members[2],
+        roleId: 'r-asisten',
+        orgRole: {
+          id: 'r-asisten',
+          name: 'Asisten',
+          system: null,
+          permissions: mockRoles[1].permissions,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(selectU4.disabled).toBe(false);
+      expect(selectU4.value).toBe('r-asisten');
+    });
+
+    // Verify local roles._count.members stayed accurate via Pengaturan -> Role
+    const pill = screen.getByRole('tablist', { name: 'Navigasi organisasi' });
+    fireEvent.click(within(pill).getByRole('button', { name: /Pengaturan/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Pengaturan Organisasi' });
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Role' }));
+
+    const roleCounts = within(dialog)
+      .getAllByText(/\d+ anggota · \d+ izin/)
+      .map((el) => el.textContent?.trim());
+    expect(roleCounts).toEqual(['1 anggota · 6 izin', '2 anggota · 4 izin', '0 anggota · 0 izin']);
+  });
+
+  it('shows error toast and keeps member role unchanged when setMemberRole fails, and renders placeholder option when currentRoleId is empty', async () => {
+    const rolesWithoutMember: OrganizationRole[] = [mockRoles[0], mockRoles[1]];
+    const orgData = {
+      ...mockOrgData,
+      roles: rolesWithoutMember,
+      members: [
+        {
+          ...mockOrgData.members[0],
+          roleId: 'r-admin',
+          orgRole: {
+            id: 'r-admin',
+            name: 'Admin',
+            system: 'ADMIN',
+            permissions: mockRoles[0].permissions,
+          },
+        },
+        {
+          ...mockOrgData.members[1],
+          roleId: null,
+          orgRole: null,
+        },
+      ],
+    };
+
+    vi.mocked(organizationApi.get).mockResolvedValue(orgData);
+    vi.mocked(organizationApi.setMemberRole).mockRejectedValue({
+      response: { data: { message: 'Role tidak valid' } },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Anggota$/i }));
+    const memberSelect = screen.getByRole('combobox', { name: /Ubah role Member Purrific/i }) as HTMLSelectElement;
+
+    // Empty currentRoleId renders disabled placeholder "Pilih role" instead of defaulting visually to Admin
+    expect(memberSelect.value).toBe('');
+    const placeholderOpt = within(memberSelect).getByRole('option', { name: 'Pilih role' }) as HTMLOptionElement;
+    expect(placeholderOpt.disabled).toBe(true);
+    expect(placeholderOpt.selected).toBe(true);
+
+    fireEvent.change(memberSelect, { target: { value: 'r-asisten' } });
+
+    await waitFor(() => {
+      expect(showToast).toHaveBeenCalledWith('Role tidak valid');
+    });
+    expect(memberSelect.disabled).toBe(false);
+    expect(memberSelect.value).toBe('');
+    expect(notifyOrganizationsChanged).not.toHaveBeenCalled();
+  });
+
+  it('preserves already-loaded organization UI and shows error toast when background reload fails', async () => {
+    vi.mocked(organizationApi.get)
+      .mockResolvedValueOnce(mockOrgData)
+      .mockRejectedValueOnce(new Error('Network failure'));
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event('organizations-changed'));
+    });
+
+    await waitFor(() => {
+      expect(organizationApi.get).toHaveBeenCalledTimes(2);
+      expect(showToast).toHaveBeenCalledWith('Gagal memuat ulang data organisasi.');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Org Testing' })).toBeTruthy();
+    expect(screen.queryByText('Organisasi tidak ditemukan atau akses terbatas.')).toBeNull();
   });
 });

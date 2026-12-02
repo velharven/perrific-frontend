@@ -4,6 +4,8 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import TeamPage from './TeamPage';
 import { teamApi } from '@/api/teams';
 import { projectApi } from '@/api/projects';
+import { showToast } from '@/components/ui/Toast';
+import { buildJoinLink } from '@/lib/invite';
 import type { ProjectProposal, Team } from '@/types';
 
 vi.mock('@/store/auth', () => ({
@@ -39,7 +41,9 @@ describe('TeamPage - Tab Usulan in Cell Pill', () => {
     name: 'Frontend Warriors',
     description: 'Tim pengembangan frontend',
     avatarUrl: null,
-    inviteCode: 'CODE123',
+    inviteCode: null,
+    inviteToken: 'enc_token_team_1',
+    inviteExpiresAt: null,
     canManageInvite: true,
     members: [
       {
@@ -220,5 +224,42 @@ describe('TeamPage - Tab Usulan in Cell Pill', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Usulan/i }));
 
     expect(screen.getByText(/Belum ada usulan project dari organisasi/i)).toBeTruthy();
+  });
+
+  it('displays encrypted LINK INVITE in Team tab, copies it, and never shows KODE TIM or plaintext inviteCode', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    (teamApi.getTeam as any).mockResolvedValue({
+      ...mockTeam,
+      inviteCode: 'CODE123',
+      inviteToken: 'enc_token_team_1',
+    });
+
+    renderTeamPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Frontend Warriors')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Team$/i }));
+
+    expect(screen.getByText('LINK INVITE')).toBeTruthy();
+    expect(screen.getByText('Link invite terenkripsi atau email langsung')).toBeTruthy();
+    expect(screen.queryByText(/KODE TIM/i)).toBeNull();
+    expect(screen.queryByText(/CODE123/)).toBeNull();
+
+    const expectedLink = buildJoinLink('enc_token_team_1');
+    const linkInput = screen.getByLabelText('Link invite') as HTMLInputElement;
+    expect(linkInput.value).toBe(expectedLink);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salin link' }));
+
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith(expectedLink);
+      expect(showToast).toHaveBeenCalledWith('Link invite disalin.');
+    });
   });
 });

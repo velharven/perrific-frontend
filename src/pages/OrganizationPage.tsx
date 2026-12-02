@@ -1,16 +1,27 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { organizationApi } from '@/api/organizations';
 import { useAuth } from '@/store/auth';
-import { useTrash } from '@/hooks/useNavLabels';
+import {
+  notifyOrganizationsChanged,
+  ORGANIZATIONS_CHANGED_EVENT,
+  useHiddenOrgs,
+  useTrash,
+} from '@/hooks/useNavLabels';
 import { showToast } from '@/components/ui/Toast';
 import Avatar from '@/components/ui/Avatar';
 import ProposeProjectModal from '@/components/organization/ProposeProjectModal';
 import SendTaskModal from '@/components/organization/SendTaskModal';
 import ConnectTeamModal from '@/components/organization/ConnectTeamModal';
-import EditOrganizationModal from '@/components/organization/EditOrganizationModal';
+import OrganizationSettingsModal from '@/components/organization/OrganizationSettingsModal';
+import { getOrgApiError } from '@/components/organization/OrganizationRoleTab';
 import AddOrganizationMemberModal from '@/components/organization/AddOrganizationMemberModal';
 import { APP_SIDEBAR_EVENT, isAppSidebarCollapsed } from '@/components/layout/AppLayout';
+import {
+  getOrgMemberRoleLabel,
+  hasOrgPerm,
+  isOrgCreatorOrSystemAdmin,
+} from '@/lib/orgPermissions';
 import {
   Building2,
   Plus,
@@ -25,7 +36,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { ListCardsSkeleton } from '@/components/ui/loading';
-import type { Organization } from '@/types';
+import type { Organization, OrganizationMember } from '@/types';
 
 type ProposalStatusFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
 type TaskStatusFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -33,7 +44,8 @@ type TaskStatusFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
 export default function OrganizationPage() {
   const { orgId } = useParams<{ orgId: string }>();
   const { user } = useAuth();
-  const { items: trashItems } = useTrash(user?.id);
+  const { items: trashItems, restore: restoreTrash } = useTrash(user?.id);
+  const { show: showOrg } = useHiddenOrgs(user?.id);
   const trashedTeamIds = useMemo(
     () => new Set(trashItems.filter((t) => t.kind === 'team').map((t) => t.id)),
     [trashItems],
@@ -54,14 +66,36 @@ export default function OrganizationPage() {
   const [teamSearch, setTeamSearch] = useState('');
   const [memberSearch, setMemberSearch] = useState('');
 
-  // Modals
+  // Modals & action busy states
   const [proposeOpen, setProposeOpen] = useState(false);
   const [sendTaskOpen, setSendTaskOpen] = useState(false);
-  const [editOrgOpen, setEditOrgOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [connectTeamOpen, setConnectTeamOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [savingRoleUserIds, setSavingRoleUserIds] = useState<Record<string, boolean>>({});
   // Offset pill fixed agar center ke area konten (di luar sidebar utama).
   const [sbCollapsed, setSbCollapsed] = useState<boolean>(isAppSidebarCollapsed);
+
+  const activeOrgIdRef = useRef(orgId);
+  activeOrgIdRef.current = orgId;
+  const orgSessionRef = useRef(0);
+  const reloadSeqRef = useRef(0);
+  const hasLoadedOrgRef = useRef(false);
+  const deletingOrgIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    orgSessionRef.current += 1;
+    hasLoadedOrgRef.current = false;
+    deletingOrgIdRef.current = null;
+    reloadSeqRef.current += 1;
+    setOrg(null);
+    setLoading(true);
+    setSettingsOpen(false);
+    setSavingRoleUserIds({});
+    return () => {
+      orgSessionRef.current += 1;
+    };
+  }, [orgId]);
 
   useEffect(() => {
     const sync = () => setSbCollapsed(isAppSidebarCollapsed());
@@ -69,20 +103,65 @@ export default function OrganizationPage() {
     return () => window.removeEventListener(APP_SIDEBAR_EVENT, sync);
   }, []);
 
-  const reload = useCallback(async () => {
-    if (!orgId) return;
-    try {
-      const data = await organizationApi.get(orgId);
-      setOrg(data);
-    } catch {
-      setOrg(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [orgId]);
+  const reload = useCallback(
+    async (background = false) => {
+      if (!orgId || deletingOrgIdRef.current === orgId) return;
+      const reqOrgId = orgId;
+      const seq = ++reloadSeqRef.current;
+      try {
+        const data = await organizationApi.get(reqOrgId);
+        if (
+          seq !== reloadSeqRef.current ||
+          activeOrgIdRef.current !== reqOrgId ||
+          deletingOrgIdRef.current === reqOrgId
+        ) {
+          return;
+        }
+        hasLoadedOrgRef.current = true;
+        setOrg(data);
+      } catch {
+        if (
+          seq !== reloadSeqRef.current ||
+          activeOrgIdRef.current !== reqOrgId ||
+          deletingOrgIdRef.current === reqOrgId
+        ) {
+          return;
+        }
+        if (background && hasLoadedOrgRef.current) {
+          showToast('Gagal memuat ulang data organisasi.');
+        } else {
+          setOrg(null);
+        }
+      } finally {
+        if (
+          seq === reloadSeqRef.current &&
+          activeOrgIdRef.current === reqOrgId &&
+          deletingOrgIdRef.current !== reqOrgId
+        ) {
+          setLoading(false);
+        }
+      }
+    },
+    [orgId],
+  );
 
   useEffect(() => {
     void reload();
+    const onOrgsChanged = () => {
+      void reload(true);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === ORGANIZATIONS_CHANGED_EVENT) {
+        void reload(true);
+      }
+    };
+    window.addEventListener(ORGANIZATIONS_CHANGED_EVENT, onOrgsChanged);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      reloadSeqRef.current += 1;
+      window.removeEventListener(ORGANIZATIONS_CHANGED_EVENT, onOrgsChanged);
+      window.removeEventListener('storage', onStorage);
+    };
   }, [reload]);
 
   const visibleConnectedTeams = useMemo(
@@ -102,9 +181,14 @@ export default function OrganizationPage() {
     [visibleConnectedTeams],
   );
 
-  const isOrgAdmin = Boolean(
-    org && (org.createdById === user?.id || org.members?.some((m) => m.userId === user?.id && m.role === 'ADMIN')),
-  );
+  const canCreateProposal = hasOrgPerm(org, user?.id, 'proposal.create');
+  const canSendTask = hasOrgPerm(org, user?.id, 'task.send');
+  const canManageTeams = hasOrgPerm(org, user?.id, 'team.manage');
+  const canManageMembers = hasOrgPerm(org, user?.id, 'member.manage');
+  const canManageOrg = hasOrgPerm(org, user?.id, 'org.manage');
+  const canManageRoles = hasOrgPerm(org, user?.id, 'role.manage');
+  const canDeleteOrg = isOrgCreatorOrSystemAdmin(org, user?.id);
+  const canOpenSettings = canManageOrg || canManageRoles;
 
   const pendingProposalsCount = useMemo(
     () => (org?.projectProposals ?? []).filter((p) => p.status === 'PENDING').length,
@@ -169,7 +253,8 @@ export default function OrganizationPage() {
         (Boolean(normalizedUsernameQuery) &&
           (m.user?.username ?? '').toLowerCase().includes(normalizedUsernameQuery)) ||
         (m.user?.email ?? '').toLowerCase().includes(query) ||
-        m.role.toLowerCase().includes(query),
+        m.role.toLowerCase().includes(query) ||
+        getOrgMemberRoleLabel(m).toLowerCase().includes(query),
     );
   }, [org?.members, memberSearch]);
 
@@ -215,22 +300,94 @@ export default function OrganizationPage() {
     }
   }
 
+  async function handleSetMemberRole(member: OrganizationMember, roleId: string) {
+    const currentRoleId = member.roleId ?? member.orgRole?.id ?? '';
+    if (!org || !roleId || roleId === currentRoleId || savingRoleUserIds[member.userId]) return;
+    const targetOrgId = org.id;
+    const reqSession = orgSessionRef.current;
+    const targetRole = org.roles?.find((r) => r.id === roleId);
+    setSavingRoleUserIds((prev) => ({ ...prev, [member.userId]: true }));
+    try {
+      const updated = await organizationApi.setMemberRole(targetOrgId, member.userId, roleId);
+      if (orgSessionRef.current !== reqSession || activeOrgIdRef.current !== targetOrgId) return;
+      const nextRoleId = updated.roleId ?? roleId;
+      setOrg((prev) => {
+        if (!prev || prev.id !== targetOrgId) return prev;
+        const prevMember = (prev.members ?? []).find((m) => m.userId === member.userId);
+        const actualOldRoleId = prevMember?.roleId ?? prevMember?.orgRole?.id ?? null;
+        const nextMembers = (prev.members ?? []).map((m) =>
+          m.userId === member.userId
+            ? {
+                ...m,
+                ...updated,
+                roleId: nextRoleId,
+                orgRole:
+                  updated.orgRole ??
+                  (targetRole
+                    ? {
+                        id: targetRole.id,
+                        name: targetRole.name,
+                        system: targetRole.system,
+                        permissions: targetRole.permissions,
+                      }
+                    : m.orgRole),
+                role: updated.role ?? (targetRole?.system === 'ADMIN' ? 'ADMIN' : 'MEMBER'),
+              }
+            : m,
+        );
+        const nextRoles = prev.roles?.map((r) => {
+          if (!r._count) return r;
+          let count = r._count.members;
+          if (r.id === actualOldRoleId && actualOldRoleId !== nextRoleId) count = Math.max(0, count - 1);
+          if (r.id === nextRoleId && actualOldRoleId !== nextRoleId) count += 1;
+          return { ...r, _count: { members: count } };
+        });
+        return { ...prev, members: nextMembers, ...(nextRoles ? { roles: nextRoles } : {}) };
+      });
+      if (activeOrgIdRef.current === targetOrgId) {
+        notifyOrganizationsChanged();
+        showToast(`Role "${member.user?.name ?? 'anggota'}" diperbarui.`);
+      }
+    } catch (err) {
+      if (orgSessionRef.current === reqSession && activeOrgIdRef.current === targetOrgId) {
+        showToast(getOrgApiError(err, 'Gagal mengubah role anggota.'));
+      }
+    } finally {
+      if (orgSessionRef.current === reqSession) {
+        setSavingRoleUserIds((prev) => {
+          if (!prev[member.userId]) return prev;
+          const next = { ...prev };
+          delete next[member.userId];
+          return next;
+        });
+      }
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-24">
       {/* Header Profile Organisasi */}
       <div className="relative overflow-hidden rounded-2xl border border-gray-100 bg-white p-6 shadow-sm transition hover:shadow-md">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-4">
-            <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-perrific-violet/10 text-perrific-violet shadow-inner">
-              <Building2 size={28} strokeWidth={1.8} aria-hidden="true" />
-            </span>
+            {org.avatarUrl ? (
+              <img
+                src={org.avatarUrl}
+                alt={org.name}
+                className="h-14 w-14 shrink-0 rounded-2xl object-cover shadow-inner"
+              />
+            ) : (
+              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-perrific-violet/10 text-perrific-violet shadow-inner">
+                <Building2 size={28} strokeWidth={1.8} aria-hidden="true" />
+              </span>
+            )}
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="truncate font-manrope text-2xl font-bold text-perrific-graphite">{org.name}</h1>
                 <span className="rounded-full bg-perrific-violet/10 px-2.5 py-0.5 font-manrope text-[11px] font-semibold text-perrific-violet">
                   Organisasi
                 </span>
-                {isOrgAdmin && (
+                {canDeleteOrg && (
                   <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-manrope text-[11px] font-semibold text-emerald-700">
                     Admin
                   </span>
@@ -243,33 +400,26 @@ export default function OrganizationPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {isOrgAdmin && (
+            {canCreateProposal && (
               <button
                 type="button"
-                onClick={() => setEditOrgOpen(true)}
-                title="Edit Profil Organisasi"
-                className="flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 font-manrope text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 active:scale-95 cursor-pointer"
+                onClick={() => setProposeOpen(true)}
+                className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 font-manrope text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 active:scale-95 cursor-pointer"
               >
-                <Settings size={14} strokeWidth={1.8} aria-hidden="true" />
-                <span>Pengaturan</span>
+                <Plus size={15} strokeWidth={1.8} aria-hidden="true" />
+                <span>Usulkan Project</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setProposeOpen(true)}
-              className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 font-manrope text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 active:scale-95 cursor-pointer"
-            >
-              <Plus size={15} strokeWidth={1.8} aria-hidden="true" />
-              <span>Usulkan Project</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSendTaskOpen(true)}
-              className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 font-manrope text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 active:scale-95 cursor-pointer"
-            >
-              <Plus size={15} strokeWidth={1.8} aria-hidden="true" />
-              <span>Kirim Task</span>
-            </button>
+            {canSendTask && (
+              <button
+                type="button"
+                onClick={() => setSendTaskOpen(true)}
+                className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 font-manrope text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 active:scale-95 cursor-pointer"
+              >
+                <Plus size={15} strokeWidth={1.8} aria-hidden="true" />
+                <span>Kirim Task</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -375,14 +525,16 @@ export default function OrganizationPage() {
               <h2 className="font-manrope text-base font-bold text-perrific-graphite">Daftar Usulan Project</h2>
               <p className="text-xs text-gray-400">Usulan project dari organisasi yang diajukan ke tim binaan</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setProposeOpen(true)}
-              className="flex items-center gap-1.5 self-start sm:self-auto rounded-xl bg-blue-50 px-3.5 py-2 font-manrope text-xs font-semibold text-blue-600 hover:bg-blue-100 transition cursor-pointer"
-            >
-              <Plus size={14} strokeWidth={2} />
-              <span>Usulkan Project Baru</span>
-            </button>
+            {canCreateProposal && (
+              <button
+                type="button"
+                onClick={() => setProposeOpen(true)}
+                className="flex items-center gap-1.5 self-start sm:self-auto rounded-xl bg-blue-50 px-3.5 py-2 font-manrope text-xs font-semibold text-blue-600 hover:bg-blue-100 transition cursor-pointer"
+              >
+                <Plus size={14} strokeWidth={2} />
+                <span>Usulkan Project Baru</span>
+              </button>
+            )}
           </div>
 
           {/* Toolbar: Search & Filter Chips */}
@@ -448,7 +600,7 @@ export default function OrganizationPage() {
                   ? 'Coba ubah kata kunci pencarian atau bersihkan filter status.'
                   : 'Mulai dengan mengusulkan project baru untuk tim yang terhubung dengan organisasi ini.'}
               </p>
-              {(!proposalSearch && proposalFilter === 'ALL') && (
+              {canCreateProposal && !proposalSearch && proposalFilter === 'ALL' && (
                 <button
                   type="button"
                   onClick={() => setProposeOpen(true)}
@@ -531,14 +683,16 @@ export default function OrganizationPage() {
               <h2 className="font-manrope text-base font-bold text-perrific-graphite">Daftar Task Terkirim</h2>
               <p className="text-xs text-gray-400">Task yang dikirimkan ke proyek dalam tim binaan</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setSendTaskOpen(true)}
-              className="flex items-center gap-1.5 self-start sm:self-auto rounded-xl bg-emerald-50 px-3.5 py-2 font-manrope text-xs font-semibold text-emerald-600 hover:bg-emerald-100 transition cursor-pointer"
-            >
-              <Plus size={14} strokeWidth={2} />
-              <span>Kirim Task Baru</span>
-            </button>
+            {canSendTask && (
+              <button
+                type="button"
+                onClick={() => setSendTaskOpen(true)}
+                className="flex items-center gap-1.5 self-start sm:self-auto rounded-xl bg-emerald-50 px-3.5 py-2 font-manrope text-xs font-semibold text-emerald-600 hover:bg-emerald-100 transition cursor-pointer"
+              >
+                <Plus size={14} strokeWidth={2} />
+                <span>Kirim Task Baru</span>
+              </button>
+            )}
           </div>
 
           {/* Toolbar: Search & Filter Chips */}
@@ -604,7 +758,7 @@ export default function OrganizationPage() {
                   ? 'Coba ganti filter atau hapus kata kunci pencarian.'
                   : 'Kirim task pertama Anda langsung ke dalam project di tim binaan.'}
               </p>
-              {(!taskSearch && taskFilter === 'ALL') && (
+              {canSendTask && !taskSearch && taskFilter === 'ALL' && (
                 <button
                   type="button"
                   onClick={() => setSendTaskOpen(true)}
@@ -700,7 +854,7 @@ export default function OrganizationPage() {
               <h2 className="font-manrope text-base font-bold text-perrific-graphite">Tim yang Terhubung</h2>
               <p className="text-xs text-gray-400">Tim binaan yang dapat menerima usulan project & task dari organisasi ini</p>
             </div>
-            {isOrgAdmin && (
+            {canManageTeams && (
               <button
                 type="button"
                 onClick={() => setConnectTeamOpen(true)}
@@ -783,7 +937,7 @@ export default function OrganizationPage() {
 
                     <div className="flex items-center gap-1.5 ml-2">
                       <ChevronRight size={15} className="text-gray-300 group-hover:text-perrific-violet transition" />
-                      {isOrgAdmin && (
+                      {canManageTeams && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -813,7 +967,7 @@ export default function OrganizationPage() {
               <h2 className="font-manrope text-base font-bold text-perrific-graphite">Anggota Organisasi</h2>
               <p className="text-xs text-gray-400">Pengguna yang memiliki hak akses mengusulkan project & task</p>
             </div>
-            {isOrgAdmin && (
+            {canManageMembers && (
               <button
                 type="button"
                 onClick={() => setAddMemberOpen(true)}
@@ -855,64 +1009,106 @@ export default function OrganizationPage() {
               </div>
             ) : (
               <div className="divide-y divide-gray-100">
-                {filteredMembers.map((m) => (
-                  <div
-                    key={m.id}
-                    className="flex items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-gray-50/50"
-                  >
-                    <div className="flex min-w-0 flex-1 items-center gap-3">
-                      <Avatar name={m.user?.name ?? 'Anggota'} src={m.user?.avatarUrl} size={36} />
-                      <div className="min-w-0">
-                        <p className="truncate font-manrope text-xs font-bold text-perrific-graphite">
-                          {m.user?.name}
-                        </p>
-                        <p className="truncate text-[11px] text-gray-400">
-                          {[m.user?.username ? `@${m.user.username}` : null, m.user?.email]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
+                {filteredMembers.map((m) => {
+                  const canEditRole =
+                    canManageRoles &&
+                    m.userId !== org.createdById &&
+                    m.userId !== user?.id &&
+                    (org.roles ?? []).length > 0;
+                  const currentRoleId =
+                    m.roleId ??
+                    m.orgRole?.id ??
+                    org.roles?.find((r) => (m.role === 'ADMIN' ? r.system === 'ADMIN' : r.name === 'Member'))?.id ??
+                    '';
+                  return (
+                    <div
+                      key={m.id}
+                      className="flex items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-gray-50/50"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <Avatar name={m.user?.name ?? 'Anggota'} src={m.user?.avatarUrl} size={36} />
+                        <div className="min-w-0">
+                          <p className="truncate font-manrope text-xs font-bold text-perrific-graphite">
+                            {m.user?.name}
+                          </p>
+                          <p className="truncate text-[11px] text-gray-400">
+                            {[m.user?.username ? `@${m.user.username}` : null, m.user?.email]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-3">
+                        {canEditRole ? (
+                          <select
+                            value={currentRoleId}
+                            disabled={Boolean(savingRoleUserIds[m.userId])}
+                            onChange={(e) => void handleSetMemberRole(m, e.target.value)}
+                            aria-label={`Ubah role ${m.user?.name ?? m.userId}`}
+                            className="shrink-0 rounded-lg border border-perrific-line bg-white px-2.5 py-1 font-manrope text-xs font-semibold text-perrific-graphite focus:border-perrific-violet focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {!currentRoleId && (
+                              <option value="" disabled>
+                                Pilih role
+                              </option>
+                            )}
+                            {(org.roles ?? []).map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                              m.role === 'ADMIN' || m.orgRole?.system === 'ADMIN'
+                                ? 'bg-perrific-violet/10 text-perrific-violet'
+                                : 'bg-gray-100 text-gray-600'
+                            }`}
+                          >
+                            {getOrgMemberRoleLabel(m)}
+                          </span>
+                        )}
+                        {canManageMembers && m.userId !== org.createdById && m.userId !== user?.id && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveMember(m.userId, m.user?.name ?? 'Anggota')}
+                            className="rounded-lg p-1.5 text-gray-300 hover:bg-red-50 hover:text-red-500 transition cursor-pointer"
+                            title="Keluarkan anggota"
+                          >
+                            <X size={14} strokeWidth={1.8} aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-3">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                          m.role === 'ADMIN'
-                            ? 'bg-perrific-violet/10 text-perrific-violet'
-                            : 'bg-gray-100 text-gray-600'
-                        }`}
-                      >
-                        {m.role === 'ADMIN' ? 'Admin' : 'Anggota'}
-                      </span>
-                      {isOrgAdmin && m.userId !== org.createdById && m.userId !== user?.id && (
-                        <button
-                          type="button"
-                          onClick={() => void handleRemoveMember(m.userId, m.user?.name ?? 'Anggota')}
-                          className="rounded-lg p-1.5 text-gray-300 hover:bg-red-50 hover:text-red-500 transition cursor-pointer"
-                          title="Keluarkan anggota"
-                        >
-                          <X size={14} strokeWidth={1.8} aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Modal Edit Profil Organisasi */}
-      {editOrgOpen && (
-        <EditOrganizationModal
-          org={org}
-          onClose={() => setEditOrgOpen(false)}
-          onUpdated={(updated) => {
-            setOrg((prev) => (prev ? { ...prev, ...updated } : updated));
-            setEditOrgOpen(false);
-          }}
-        />
-      )}
+      {/* Modal Pengaturan Organisasi (General + Role) */}
+      <OrganizationSettingsModal
+        open={settingsOpen}
+        org={org}
+        canManageOrg={canManageOrg}
+        canManageRoles={canManageRoles}
+        canDeleteOrg={canDeleteOrg}
+        onClose={() => setSettingsOpen(false)}
+        onUpdated={(updated) => {
+          setOrg((prev) => (prev ? { ...prev, ...updated } : updated));
+        }}
+        onDeleted={(deletedId) => {
+          deletingOrgIdRef.current = deletedId;
+          reloadSeqRef.current += 1;
+          setSettingsOpen(false);
+          restoreTrash('org', deletedId);
+          showOrg(deletedId);
+          navigate('/notes');
+        }}
+      />
 
       {/* Modal Usulkan Project */}
       {proposeOpen && (
@@ -1009,6 +1205,20 @@ export default function OrganizationPage() {
               )}
             </button>
           ))}
+          {canOpenSettings && (
+            <>
+              <span aria-hidden="true" className="mx-0.5 my-1 w-px shrink-0 bg-gray-200" />
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                title="Pengaturan Organisasi"
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 font-manrope text-xs font-semibold text-gray-700 transition hover:bg-gray-200 hover:text-black"
+              >
+                <Settings size={14} strokeWidth={1.8} aria-hidden="true" />
+                <span>Pengaturan</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

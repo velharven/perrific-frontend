@@ -115,12 +115,7 @@ export function useSyncedMap(baseKey: string, userId?: string) {
   return { map, setEntry };
 }
 
-/**
- * Daftar route nav yang disembunyikan user (hapus tab PRIVAT = sembunyikan,
- * karena route-nya sendiri tidak bisa dihapus).
- */
-export function useHiddenNav(userId?: string) {
-  const key = `purrific:navHidden:${userId ?? 'anon'}`;
+function useHiddenList(key: string) {
   const [hidden, setHidden] = useState<string[]>(() => readJson(key, []));
 
   useEffect(() => {
@@ -135,8 +130,8 @@ export function useHiddenNav(userId?: string) {
   }, [key]);
 
   const hide = useCallback(
-    (to: string) => {
-      const next = Array.from(new Set([...readJson<string[]>(key, []), to]));
+    (itemKey: string) => {
+      const next = Array.from(new Set([...readJson<string[]>(key, []), itemKey]));
       writeJson(key, next);
       setHidden(next);
     },
@@ -144,8 +139,8 @@ export function useHiddenNav(userId?: string) {
   );
 
   const show = useCallback(
-    (to: string) => {
-      const next = readJson<string[]>(key, []).filter((v) => v !== to);
+    (itemKey: string) => {
+      const next = readJson<string[]>(key, []).filter((v) => v !== itemKey);
       writeJson(key, next);
       setHidden(next);
     },
@@ -161,49 +156,28 @@ export function useHiddenNav(userId?: string) {
 }
 
 /**
+ * Daftar route nav yang disembunyikan user (hapus tab PRIVAT = sembunyikan,
+ * karena route-nya sendiri tidak bisa dihapus).
+ */
+export function useHiddenNav(userId?: string) {
+  return useHiddenList(`purrific:navHidden:${userId ?? 'anon'}`);
+}
+
+/**
  * Daftar id tim yang diarsipkan user secara personal (sembunyikan dari
  * sidebar saja, data server utuh, per-user di localStorage).
  * Pola sama persis dengan useHiddenNav agar konsisten antar-instance.
  */
 export function useHiddenTeams(userId?: string) {
-  const key = `purrific:teamHidden:${userId ?? 'anon'}`;
-  const [hidden, setHidden] = useState<string[]>(() => readJson(key, []));
+  return useHiddenList(`purrific:teamHidden:${userId ?? 'anon'}`);
+}
 
-  useEffect(() => {
-    setHidden(readJson(key, []));
-    const onChange = () => setHidden(readJson(key, []));
-    window.addEventListener(`${key}:changed`, onChange);
-    window.addEventListener('storage', onChange);
-    return () => {
-      window.removeEventListener(`${key}:changed`, onChange);
-      window.removeEventListener('storage', onChange);
-    };
-  }, [key]);
-
-  const hide = useCallback(
-    (teamId: string) => {
-      const next = Array.from(new Set([...readJson<string[]>(key, []), teamId]));
-      writeJson(key, next);
-      setHidden(next);
-    },
-    [key],
-  );
-
-  const show = useCallback(
-    (teamId: string) => {
-      const next = readJson<string[]>(key, []).filter((v) => v !== teamId);
-      writeJson(key, next);
-      setHidden(next);
-    },
-    [key],
-  );
-
-  const showAll = useCallback(() => {
-    writeJson(key, []);
-    setHidden([]);
-  }, [key]);
-
-  return { hidden, hide, show, showAll };
+/**
+ * Daftar id organisasi yang diarsipkan user secara personal (sembunyikan dari
+ * sidebar saja, data server utuh, per-user di localStorage).
+ */
+export function useHiddenOrgs(userId?: string) {
+  return useHiddenList(`purrific:orgHidden:${userId ?? 'anon'}`);
 }
 
 /**
@@ -519,7 +493,7 @@ export function useFavorites(userId?: string) {
 }
 
 export type TrashedItem = {
-  kind: 'note' | 'team';
+  kind: 'note' | 'team' | 'org';
   id: string;
   title: string;
   trashedAt: number;
@@ -594,7 +568,7 @@ export function readTrashIds(userId?: string): Set<string> {
 
 export type Shortcut = {
   id: string;
-  kind: 'route' | 'team' | 'note';
+  kind: 'route' | 'team' | 'note' | 'org';
   ref: string;
 };
 
@@ -644,6 +618,11 @@ export function useShortcuts(userId?: string) {
 export const ORGANIZATIONS_CHANGED_EVENT = 'organizations-changed';
 
 export function notifyOrganizationsChanged() {
+  try {
+    localStorage.setItem(ORGANIZATIONS_CHANGED_EVENT, String(Date.now()));
+  } catch {
+    // abaikan — penyimpanan lokal tidak tersedia
+  }
   window.dispatchEvent(new Event(ORGANIZATIONS_CHANGED_EVENT));
 }
 

@@ -9,10 +9,9 @@ import { fileToAvatarDataUrl } from '@/lib/avatar';
 import { ActivityIcon, TrashIcon } from '@/components/icons';
 import BoardColumnEditor from '@/components/project/BoardColumnEditor';
 import RoleTab from '@/components/project/RoleTab';
-import { buildJoinLink, formatExpiryText, INVITE_PRESETS, matchPreset } from '@/lib/invite';
+import TeamInviteLinkControls from '@/components/team/TeamInviteLinkControls';
 import { PROJECT_SIDEBAR_EVENT, isProjectSidebarCollapsed } from '@/components/layout/ProjectLayout';
 import { useAuth } from '@/store/auth';
-import { showToast } from '@/components/ui/Toast';
 import { FormSettingsSkeleton } from '@/components/ui/loading';
 import type { Project, Team } from '@/types';
 
@@ -62,8 +61,6 @@ export default function ProjectSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [email, setEmail] = useState('');
-  const [savingInvite, setSavingInvite] = useState(false);
-  const [confirmRegen, setConfirmRegen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   // Offset pill fixed agar center ke area konten (di luar sidebar project).
@@ -156,70 +153,6 @@ export default function ProjectSettingsPage() {
     if (updated) setTeam(updated);
   }
 
-  async function handleCopyCode() {
-    if (!team?.inviteCode) return;
-    try {
-      await navigator.clipboard.writeText(team.inviteCode);
-      showToast('Kode tim disalin. Bagikan ke calon anggota.');
-    } catch {
-      showToast('Gagal menyalin. Salin manual dari layar.');
-    }
-  }
-
-  async function handleCopyLink() {
-    if (!team?.inviteCode) return;
-    try {
-      await navigator.clipboard.writeText(buildJoinLink(team.inviteToken || team.inviteCode));
-      showToast('Link invite disalin.');
-    } catch {
-      showToast('Gagal menyalin. Salin manual dari layar.');
-    }
-  }
-
-  async function handlePreset(hours: number | null) {
-    if (!team) return;
-    setSavingInvite(true);
-    try {
-      const updated = await teamApi.updateInvite(team.id, { expiresInHours: hours });
-      setTeam(updated);
-      showToast('Masa berlaku invite diperbarui.');
-    } catch {
-      showToast('Gagal memperbarui masa berlaku.');
-    } finally {
-      setSavingInvite(false);
-    }
-  }
-
-  async function handleDeactivate() {
-    if (!team) return;
-    setSavingInvite(true);
-    try {
-      const updated = await teamApi.updateInvite(team.id, { expiresInHours: 0 });
-      setTeam(updated);
-      showToast('Invite dinonaktifkan. Kode dan link tidak berlaku.');
-    } catch {
-      showToast('Gagal menonaktifkan invite.');
-    } finally {
-      setSavingInvite(false);
-    }
-  }
-
-  async function handleRegenerate() {
-    if (!team) return;
-    const remaining =
-      team.inviteExpiresAt == null
-        ? null
-        : Math.max(0, Math.ceil((new Date(team.inviteExpiresAt).getTime() - Date.now()) / 3600_000));
-    try {
-      const updated = await teamApi.updateInvite(team.id, { expiresInHours: remaining, regenerate: true });
-      setTeam(updated);
-      setConfirmRegen(false);
-      showToast('Kode invite baru dibuat. Link lama tidak berlaku.');
-    } catch {
-      showToast('Gagal membuat kode baru.');
-    }
-  }
-
   async function handleDelete() {
     if (!project) return;
     setDeleting(true);
@@ -243,11 +176,6 @@ export default function ProjectSettingsPage() {
 
   // Foto yang ditampilkan: draft bila sudah disentuh, kalau tidak foto server.
   const effectiveAvatar = photo !== undefined ? (photo ?? '') : (project?.avatarUrl ?? '');
-
-  const activePreset = matchPreset(team?.inviteExpiresAt);
-  const isExpired =
-    team?.inviteExpiresAt != null && new Date(team.inviteExpiresAt).getTime() <= Date.now();
-  const joinLink = team?.inviteCode ? buildJoinLink(team.inviteToken || team.inviteCode) : '';
 
   if (loading) return <FormSettingsSkeleton />;
   if (!project) return <p className="text-gray-500">Project tidak ditemukan.</p>;
@@ -361,90 +289,9 @@ export default function ProjectSettingsPage() {
           ))}
         {section === 'board' && isAdmin && project && <BoardColumnEditor projectId={project.id} />}
         {section === 'undang' && canManageInvite && (
-          <SettingsBlock title="Undang anggota" desc="Kode tim atau email langsung">
-            {team?.inviteCode && (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <p className="font-mono text-[11px] tracking-widest text-perrific-graphite/40">KODE TIM</p>
-                  <code className="rounded-lg bg-gray-100 px-2.5 py-1 font-mono text-sm font-bold tracking-[0.15em] text-perrific-graphite">
-                    {team.inviteCode}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCode()}
-                    className="rounded-lg px-2 py-1 font-manrope text-xs font-semibold text-perrific-violet transition hover:bg-perrific-violet/10"
-                  >
-                    Salin
-                  </button>
-                </div>
-                <div className="space-y-1.5">
-                  <p className="font-mono text-[11px] tracking-widest text-perrific-graphite/40">LINK INVITE</p>
-                  <div className="flex items-center gap-2">
-                    <input
-                      readOnly
-                      value={joinLink}
-                      onFocus={(e) => e.target.select()}
-                      className="min-w-0 flex-1 truncate rounded-[10px] border border-perrific-line bg-gray-50 px-3 py-2 font-manrope text-xs text-perrific-graphite focus:border-perrific-violet focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyLink()}
-                      className="shrink-0 rounded-lg px-2 py-2 font-manrope text-xs font-semibold text-perrific-violet transition hover:bg-perrific-violet/10"
-                    >
-                      Salin link
-                    </button>
-                  </div>
-                  <p
-                    className={`font-manrope text-xs ${
-                      isExpired ? 'font-semibold text-red-600' : 'text-gray-500'
-                    }`}
-                  >
-                    {formatExpiryText(team.inviteExpiresAt)}
-                  </p>
-                </div>
-                <div className="space-y-1.5">
-                  <p className="font-mono text-[11px] tracking-widest text-perrific-graphite/40">
-                    MASA BERLAKU
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {INVITE_PRESETS.map((p) => (
-                      <button
-                        key={p.label}
-                        type="button"
-                        disabled={savingInvite}
-                        onClick={() => void handlePreset(p.hours)}
-                        className={`rounded-full px-3 py-1.5 font-manrope text-xs font-semibold transition disabled:opacity-50 ${
-                          activePreset === p.hours
-                            ? 'bg-perrific-graphite text-white'
-                            : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      disabled={savingInvite || isExpired}
-                      onClick={() => void handleDeactivate()}
-                      className="rounded-full bg-red-50 px-3 py-1.5 font-manrope text-xs font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50"
-                    >
-                      Nonaktifkan
-                    </button>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-3">
-                  <p className="font-manrope text-xs text-gray-500">
-                    Kode baru membuat kode dan link lama tidak berlaku.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRegen(true)}
-                    className="shrink-0 rounded-full border border-perrific-line px-3 py-1.5 font-manrope text-xs font-semibold text-perrific-graphite transition hover:bg-gray-50"
-                  >
-                    Buat kode baru
-                  </button>
-                </div>
-              </div>
+          <SettingsBlock title="Undang anggota" desc="Link invite terenkripsi atau email langsung">
+            {team && (
+              <TeamInviteLinkControls team={team} showManageControls onTeamUpdated={setTeam} />
             )}
             <form onSubmit={handleInvite} className="mt-3 flex gap-2">
               <input
@@ -506,14 +353,6 @@ export default function ProjectSettingsPage() {
           ))}
         </div>
       </div>
-      <ConfirmModal
-        open={confirmRegen}
-        title="Buat kode invite baru?"
-        message="Kode dan link lama langsung tidak berlaku. Anggota yang sudah bergabung tidak terpengaruh."
-        confirmLabel="Buat baru"
-        onCancel={() => setConfirmRegen(false)}
-        onConfirm={() => void handleRegenerate()}
-      />
       <ConfirmModal
         open={confirmDelete}
         title="Hapus project?"

@@ -2,7 +2,7 @@ import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { BrowserRouter } from 'react-router-dom';
 import ArchivePanel from './ArchivePanel';
-import type { Team, Note } from '@/types';
+import type { Team, Note, Organization } from '@/types';
 
 describe('ArchivePanel Component', () => {
   afterEach(() => {
@@ -32,6 +32,17 @@ describe('ArchivePanel Component', () => {
     },
   ];
 
+  const mockOrgs: Organization[] = [
+    {
+      id: 'org-1',
+      name: 'Org Nusantara',
+      createdById: 'u1',
+      order: 0,
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+
   it('renders empty state when there are no archived items', () => {
     render(
       <BrowserRouter>
@@ -51,14 +62,15 @@ describe('ArchivePanel Component', () => {
 
     expect(screen.getByText('Tidak ada arsip')).toBeTruthy();
     expect(
-      screen.getByText('Arsipkan tab privat atau tim melalui menu ⋮ atau klik kanan pada sidebar.')
+      screen.getByText('Arsipkan tab privat, tim, atau organisasi melalui menu ⋮ atau klik kanan pada sidebar.')
     ).toBeTruthy();
   });
 
-  it('renders archived notes and teams and handles unarchive actions', () => {
+  it('renders archived notes, teams, and organizations and handles unarchive actions', () => {
     const onUnarchiveAll = vi.fn();
     const onUnarchiveNav = vi.fn();
     const onUnarchiveTeam = vi.fn();
+    const onUnarchiveOrg = vi.fn();
     const onClose = vi.fn();
 
     render(
@@ -68,24 +80,28 @@ describe('ArchivePanel Component', () => {
           onClose={onClose}
           archivedNav={['/notes/note-1']}
           archivedTeams={mockTeams}
+          archivedOrgs={mockOrgs}
           notes={mockNotes}
           navIcons={{}}
           starred={[]}
           onUnarchiveAll={onUnarchiveAll}
           onUnarchiveNav={onUnarchiveNav}
           onUnarchiveTeam={onUnarchiveTeam}
+          onUnarchiveOrg={onUnarchiveOrg}
           renderTeamBadge={(team) => <span>{team.name[0]}</span>}
+          renderOrgBadge={(org) => <span>{org.name[0]}</span>}
         />
       </BrowserRouter>
     );
 
     // Judul & Counter badge
     expect(screen.getByText('Arsip')).toBeTruthy();
-    expect(screen.getByText('2')).toBeTruthy(); // 1 note + 1 team
+    expect(screen.getByText('3')).toBeTruthy(); // 1 note + 1 team + 1 org
 
-    // Note & Team items
+    // Note, Team & Org items
     expect(screen.getByText('Catatan Rahasia')).toBeTruthy();
     expect(screen.getByText('Tim Alpha')).toBeTruthy();
+    expect(screen.getByText('Org Nusantara')).toBeTruthy();
 
     // Tombol X di pojok kiri atas
     const closeBtn = screen.getByLabelText('Tutup arsip');
@@ -106,6 +122,11 @@ describe('ArchivePanel Component', () => {
     const unarchiveTeamBtn = screen.getByLabelText('Keluarkan tim Tim Alpha dari arsip');
     fireEvent.click(unarchiveTeamBtn);
     expect(onUnarchiveTeam).toHaveBeenCalledWith('team-1');
+
+    // Quick unarchive org
+    const unarchiveOrgBtn = screen.getByLabelText('Keluarkan organisasi Org Nusantara dari arsip');
+    fireEvent.click(unarchiveOrgBtn);
+    expect(onUnarchiveOrg).toHaveBeenCalledWith('org-1');
   });
 
   it('handles Escape key to close the drawer', () => {

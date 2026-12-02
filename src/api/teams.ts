@@ -18,8 +18,9 @@ export const teamApi = {
     api.post<{ data: TeamMember }>(`/teams/${teamId}/members`, body).then((r) => r.data.data),
   removeMember: (teamId: string, userId: string) =>
     api.delete<{ data: { userId: string } }>(`/teams/${teamId}/members/${userId}`).then((r) => r.data.data),
-  joinTeam: (code: string) =>
-    api.post<{ data: JoinRequest }>(`/teams/join`, { code }).then((r) => r.data.data),
+  /** Bergabung ke tim menggunakan encrypted invite token dari link undangan. */
+  joinTeam: (token: string) =>
+    api.post<{ data: JoinRequest }>(`/teams/join`, { code: token }).then((r) => r.data.data),
   listJoinRequests: (teamId: string, status: JoinRequestStatus = 'PENDING') =>
     api.get<{ data: JoinRequest[] }>(`/teams/${teamId}/join-requests?status=${status}`).then((r) => r.data.data),
   approveJoinRequest: (teamId: string, requestId: string) =>

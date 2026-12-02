@@ -10,6 +10,7 @@ import { PROJECT_UPDATED_EVENT } from '@/pages/ProjectSettingsPage';
 import { PROJECT_SIDEBAR_EVENT, isProjectSidebarCollapsed } from '@/components/layout/ProjectLayout';
 import { fileExtLabel, previewKind } from '@/lib/preview';
 import { ListCardsSkeleton } from '@/components/ui/loading';
+import TeamInviteLinkControls from '@/components/team/TeamInviteLinkControls';
 import type { Attachment, BoardColumn, Comment, Project, Task, TaskActivity, Team } from '@/types';
 
 type OverviewTab = 'aktivitas' | 'team';
@@ -155,16 +156,6 @@ export default function ProjectPage() {
     if (updated) setTeam(updated);
   }
 
-  async function handleCopyCode() {
-    if (!team?.inviteCode) return;
-    try {
-      await navigator.clipboard.writeText(team.inviteCode);
-      showToast('Kode tim disalin. Bagikan ke calon anggota.');
-    } catch {
-      showToast('Gagal menyalin. Salin manual dari layar.');
-    }
-  }
-
   const feed: FeedItem[] = useMemo(() => {
     const items: FeedItem[] = [];
     for (const t of tasks) {
@@ -272,19 +263,9 @@ export default function ProjectPage() {
 
       {tab === 'team' ? (
         <section aria-label="Anggota tim" className="min-h-[320px]">
-          {canSeeInvite && team?.inviteCode && (
-            <div className="mb-2 flex items-center gap-2">
-              <p className="font-mono text-[11px] tracking-widest text-perrific-graphite/40">KODE TIM</p>
-              <code className="rounded-lg bg-gray-100 px-2.5 py-1 font-mono text-sm font-bold tracking-[0.15em] text-perrific-graphite">
-                {team.inviteCode}
-              </code>
-              <button
-                type="button"
-                onClick={() => void handleCopyCode()}
-                className="rounded-lg px-2 py-1 font-manrope text-xs font-semibold text-perrific-violet transition hover:bg-perrific-violet/10"
-              >
-                Salin
-              </button>
+          {canSeeInvite && team && (
+            <div className="mb-3 rounded-xl border border-gray-200 bg-white p-3.5">
+              <TeamInviteLinkControls team={team} showManageControls={false} />
             </div>
           )}
           <form onSubmit={handleInvite} className="mb-2 flex gap-2">

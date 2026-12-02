@@ -12,6 +12,7 @@ import { Briefcase } from 'lucide-react';
 import { KanbanSkeleton } from '@/components/ui/loading';
 import RejectProposalModal from '@/components/team/RejectProposalModal';
 import ProjectProposalCard from '@/components/team/ProjectProposalCard';
+import TeamInviteLinkControls from '@/components/team/TeamInviteLinkControls';
 import type { Project, Task, Team, ProjectProposal } from '@/types';
 
 type TaskWithProject = Task & { projectName: string; projectId: string };
@@ -126,16 +127,6 @@ export default function TeamPage() {
       showToast('Undangan terkirim.');
     } catch {
       showToast('Gagal mengundang. Coba lagi.');
-    }
-  }
-
-  async function handleCopyCode() {
-    if (!team?.inviteCode) return;
-    try {
-      await navigator.clipboard.writeText(team.inviteCode);
-      showToast('Kode tim disalin. Bagikan ke calon anggota.');
-    } catch {
-      showToast('Gagal menyalin. Salin manual dari layar.');
     }
   }
 
@@ -368,20 +359,10 @@ export default function TeamPage() {
           <section aria-label="Undang dan anggota tim" className="space-y-5">
             <div className="rounded-xl border border-gray-200 bg-white p-4">
               <h2 className="font-manrope text-sm font-bold text-perrific-graphite">Undang anggota</h2>
-              <p className="mt-0.5 font-manrope text-xs text-gray-500">Kode tim atau email langsung</p>
-              {(isAdmin || team.canManageInvite) && team.inviteCode && (
-                <div className="mt-3 flex items-center gap-2">
-                  <p className="font-mono text-[11px] tracking-widest text-perrific-graphite/40">KODE TIM</p>
-                  <code className="rounded-lg bg-gray-100 px-2.5 py-1 font-mono text-sm font-bold tracking-[0.15em] text-perrific-graphite">
-                    {team.inviteCode}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCode()}
-                    className="rounded-lg px-2 py-1 font-manrope text-xs font-semibold text-perrific-violet transition hover:bg-perrific-violet/10 cursor-pointer"
-                  >
-                    Salin
-                  </button>
+              <p className="mt-0.5 font-manrope text-xs text-gray-500">Link invite terenkripsi atau email langsung</p>
+              {(isAdmin || team.canManageInvite) && (
+                <div className="mt-3">
+                  <TeamInviteLinkControls team={team} showManageControls={false} />
                 </div>
               )}
               <form onSubmit={handleInvite} className="mt-3 flex gap-2">

@@ -2,6 +2,9 @@
 import { Link, useParams } from 'react-router-dom';
 import { teamApi } from '@/api/teams';
 import { PurrificBrandLoader } from '@/components/ui/loading';
+import type { JoinRequest } from '@/types';
+
+const inFlightJoinRequests = new Map<string, Promise<JoinRequest>>();
 
 function apiMessage(e: unknown, fallback: string): string {
   if (typeof e === 'object' && e !== null && 'response' in e) {
@@ -11,26 +14,49 @@ function apiMessage(e: unknown, fallback: string): string {
   return fallback;
 }
 
-// Dibuka dari link invite /join/:code (butuh login; ProtectedRoute + ?next=
+// Dibuka dari link invite /join/:token (butuh login; ProtectedRoute + ?next=
 // mengantar balik ke sini otomatis). Mengirim permintaan bergabung;
 // admin menyetujui dari tab Persetujuan.
 export default function JoinPage() {
-  const { code } = useParams<{ code: string }>();
+  const { token: paramToken, code } = useParams<{ token?: string; code?: string }>();
+  const normalizedToken = (paramToken ?? code)?.trim() ?? '';
   const [error, setError] = useState<string | null>(null);
   const [pendingTeam, setPendingTeam] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!code) {
-      setError('Kode invite tidak valid.');
+    setPendingTeam(null);
+    setError(null);
+    if (!normalizedToken) {
+      setError('Link undangan tidak valid.');
       return;
     }
-    teamApi
-      .joinTeam(code)
-      .then((req) => setPendingTeam(req.team?.name ?? 'tim'))
-      .catch((e: unknown) => {
-        setError(apiMessage(e, 'Gagal bergabung ke tim. Coba lagi.'));
+
+    let active = true;
+    const existing = inFlightJoinRequests.get(normalizedToken);
+    const request =
+      existing ??
+      teamApi.joinTeam(normalizedToken).finally(() => {
+        if (inFlightJoinRequests.get(normalizedToken) === request) {
+          inFlightJoinRequests.delete(normalizedToken);
+        }
       });
-  }, [code]);
+
+    if (!existing) {
+      inFlightJoinRequests.set(normalizedToken, request);
+    }
+
+    request
+      .then((req) => {
+        if (active) setPendingTeam(req.team?.name ?? 'tim');
+      })
+      .catch((e: unknown) => {
+        if (active) setError(apiMessage(e, 'Gagal bergabung ke tim. Coba lagi.'));
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [normalizedToken]);
 
   if (pendingTeam) {
     return (

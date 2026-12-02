@@ -2,10 +2,17 @@ import { describe, it, expect } from 'vitest';
 import { buildJoinLink, formatExpiryText, matchPreset } from './invite';
 
 describe('invite helpers', () => {
-  it('builds join link using encrypted token or code', () => {
+  it('builds join link using encrypted token', () => {
     const token = 'v1_encrypted_token_123';
     const link = buildJoinLink(token);
-    expect(link).toContain(`/join/${token}`);
+    expect(link).toBe(`${window.location.origin}/join/${token}`);
+  });
+
+  it('returns empty string for missing or blank token instead of /join/undefined', () => {
+    expect(buildJoinLink('')).toBe('');
+    expect(buildJoinLink('   ')).toBe('');
+    expect(buildJoinLink(null)).toBe('');
+    expect(buildJoinLink(undefined)).toBe('');
   });
 
   it('formats expiry date correctly', () => {

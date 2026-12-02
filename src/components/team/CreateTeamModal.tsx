@@ -328,7 +328,7 @@ export default function CreateTeamModal({
                 Belum ada anggota dari tim lain.
               </p>
               <p className="mt-0.5 font-manrope text-[11px] text-gray-400">
-                Kamu bisa mengundang anggota lewat kode tim atau email setelah tim dibuat.
+                Kamu bisa mengundang anggota lewat link undangan terenkripsi atau email setelah tim dibuat.
               </p>
             </div>
           ) : (

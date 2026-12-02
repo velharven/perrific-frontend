@@ -41,6 +41,7 @@ import {
   useSyncedMap,
   useHiddenNav,
   useHiddenTeams,
+  useHiddenOrgs,
   useSectionOrder,
   usePresetSections,
   useFavorites,
@@ -81,7 +82,6 @@ import {
   Image as ImageIcon,
   Smile,
   Eye,
-  KeyRound,
   Calendar,
   Loader2,
   Bell,
@@ -97,6 +97,7 @@ import CreateTeamModal from '@/components/team/CreateTeamModal';
 import CreateOrganizationModal from '@/components/organization/CreateOrganizationModal';
 import { organizationApi } from '@/api/organizations';
 import { fileToAvatarDataUrl } from '@/lib/avatar';
+import { hasOrgPerm, isOrgCreatorOrSystemAdmin } from '@/lib/orgPermissions';
 import { ToastHost, showToast } from '@/components/ui/Toast';
 import type { Team, Note, Organization } from '@/types';
 
@@ -197,6 +198,28 @@ export function renderTeamBadgeHelper(
 }
 export { renderTeamBadgeHelper as renderTeamBadge };
 
+export function renderOrgBadgeHelper(org: Organization) {
+  if (org.avatarUrl) {
+    return (
+      <img
+        src={org.avatarUrl}
+        alt=""
+        aria-hidden="true"
+        className="h-6 w-6 shrink-0 rounded-md object-cover"
+      />
+    );
+  }
+  return (
+    <span
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-perrific-violet/20 bg-perrific-violet/10 text-perrific-violet"
+      aria-hidden="true"
+    >
+      <Building2 size={14} strokeWidth={1.6} />
+    </span>
+  );
+}
+export { renderOrgBadgeHelper as renderOrgBadge };
+
 
 
 function SidebarContent({
@@ -227,10 +250,7 @@ function SidebarContent({
   const [trashOpen, setTrashOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [teamDialog, setTeamDialog] = useState<null | 'pilih' | 'kode' | 'buat' | 'buat-langsung'>(null);
-  const [joinCode, setJoinCode] = useState('');
-  const [joinError, setJoinError] = useState<string | null>(null);
-  const [joining, setJoining] = useState(false);
+  const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [editingNav, setEditingNav] = useState<string | null>(null);
   const [navDraft, setNavDraft] = useState('');
   const [notes, setNotes] = useState<Note[]>([]);
@@ -239,6 +259,9 @@ function SidebarContent({
   const [editingTeam, setEditingTeam] = useState<string | null>(null);
   const [teamDraft, setTeamDraft] = useState('');
   const [teamError, setTeamError] = useState<string | null>(null);
+  const [editingOrg, setEditingOrg] = useState<string | null>(null);
+  const [orgDraft, setOrgDraft] = useState('');
+  const [orgError, setOrgError] = useState<string | null>(null);
   // Rename hanya di satu lokasi dalam satu waktu: input di baris Shortcut,
   // Favorit, atau Home/Arsip. Mencegah dua input autofocus berebut fokus
   // lalu saling menutup lewat commit-on-blur.
@@ -246,19 +269,26 @@ function SidebarContent({
   const [editFromFavorit, setEditFromFavorit] = useState(false);
   // Asal menu konteks terakhir (untuk "Ubah nama" dari baris Favorit agar
   // input muncul di Favorit, bukan di Home). Selalu di-reset tiap menu dibuka.
-  const favCtxEntryRef = useRef<PrivatEntry | { kind: 'team'; key: string; team: Team } | null>(null);
+  const favCtxEntryRef = useRef<
+    | PrivatEntry
+    | { kind: 'team'; key: string; team: Team }
+    | { kind: 'org'; key: string; org: Organization }
+    | null
+  >(null);
 
   useEffect(() => {
-    if (editingTeam === null && editingNoteId === null && editingNav === null) {
+    if (editingTeam === null && editingNoteId === null && editingNav === null && editingOrg === null) {
       setEditFromShortcut(false);
       setEditFromFavorit(false);
     }
-  }, [editingTeam, editingNoteId, editingNav]);
+  }, [editingTeam, editingNoteId, editingNav, editingOrg]);
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: 'trash-team'; team: Team }
     | { kind: 'trash-note'; note: Note }
+    | { kind: 'trash-org'; org: Organization }
     | { kind: 'purge-team'; team: Team }
     | { kind: 'purge-note'; note: Note }
+    | { kind: 'purge-org'; org: Organization }
     | null
   >(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
@@ -269,6 +299,7 @@ function SidebarContent({
   const [ctxMenu, setCtxMenu] = useState<
     | { x: number; y: number; view: 'menu' | 'icons'; kind: 'nav'; to: string; label: string }
     | { x: number; y: number; view: 'menu' | 'icons'; kind: 'team'; team: Team }
+    | { x: number; y: number; view: 'menu'; kind: 'org'; org: Organization }
     | { x: number; y: number; view: 'menu'; kind: 'shortcut'; shortcutId: string }
     | null
   >(null);
@@ -281,6 +312,7 @@ function SidebarContent({
   const { map: teamIcons, setEntry: setTeamIcon } = useSyncedMap('purrific:teamIcons', user?.id);
   const { hidden: hiddenNav, hide: hideNav, show: showNav } = useHiddenNav(user?.id);
   const { hidden: hiddenTeams, hide: hideTeam, show: showTeam } = useHiddenTeams(user?.id);
+  const { hidden: hiddenOrgs, hide: hideOrg, show: showOrg } = useHiddenOrgs(user?.id);
   const { isOpen: isSectionOpen, toggle: toggleSection } = useCollapsedSections(user?.id);
   const { sortItems, move, reorder } = useTabOrder(user?.id);
   const { order: sectionOrder, reorder: reorderSections } = useSectionOrder(user?.id);
@@ -370,11 +402,18 @@ function SidebarContent({
           if (!cancelled) setOrganizations([]);
         });
     };
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === ORGANIZATIONS_CHANGED_EVENT) {
+        fetchOrgs();
+      }
+    };
     fetchOrgs();
     window.addEventListener(ORGANIZATIONS_CHANGED_EVENT, fetchOrgs);
+    window.addEventListener('storage', onStorage);
     return () => {
       cancelled = true;
       window.removeEventListener(ORGANIZATIONS_CHANGED_EVENT, fetchOrgs);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
@@ -467,6 +506,7 @@ function SidebarContent({
     target:
       | { kind: 'nav'; to: string; label: string }
       | { kind: 'team'; team: Team }
+      | { kind: 'org'; org: Organization }
       | { kind: 'shortcut'; shortcutId: string },
   ) {
     e.preventDefault();
@@ -490,6 +530,8 @@ function SidebarContent({
       setCtxMenu({ ...pos, view: 'menu', kind: 'nav', to: target.to, label: target.label });
     } else if (target.kind === 'team') {
       setCtxMenu({ ...pos, view: 'menu', kind: 'team', team: target.team });
+    } else if (target.kind === 'org') {
+      setCtxMenu({ ...pos, view: 'menu', kind: 'org', org: target.org });
     } else {
       setCtxMenu({ ...pos, view: 'menu', kind: 'shortcut', shortcutId: target.shortcutId });
     }
@@ -499,8 +541,14 @@ function SidebarContent({
   // membuka input di Favorit (bukan di Home).
   function openFavoritCtxMenu(
     e: React.MouseEvent,
-    target: { kind: 'nav'; to: string; label: string } | { kind: 'team'; team: Team },
-    entry: PrivatEntry | { kind: 'team'; key: string; team: Team },
+    target:
+      | { kind: 'nav'; to: string; label: string }
+      | { kind: 'team'; team: Team }
+      | { kind: 'org'; org: Organization },
+    entry:
+      | PrivatEntry
+      | { kind: 'team'; key: string; team: Team }
+      | { kind: 'org'; key: string; org: Organization },
   ) {
     openCtxMenu(e, target);
     favCtxEntryRef.current = entry;
@@ -510,17 +558,33 @@ function SidebarContent({
     return team.members?.some((m) => m.userId === user?.id && m.role === 'ADMIN') ?? false;
   }
 
+  function isOrgAdmin(org: Organization) {
+    return isOrgCreatorOrSystemAdmin(org, user?.id);
+  }
+
+  function canManageOrgInfo(org: Organization) {
+    return hasOrgPerm(org, user?.id, 'org.manage');
+  }
+
   async function handleDeleteTeam(team: Team) {
     setCtxMenu(null);
     setPendingDelete({ kind: 'trash-team', team });
   }
 
+  async function handleDeleteOrg(org: Organization) {
+    setCtxMenu(null);
+    setPendingDelete({ kind: 'trash-org', org });
+  }
+
   // Hapus permanen satu item dari Sampah: panggil API lalu keluarkan dari trash.
-  async function handlePurgeItem(kind: 'team' | 'note', id: string, title: string) {
+  async function handlePurgeItem(kind: 'team' | 'note' | 'org', id: string, title: string) {
     setCtxMenu(null);
     if (kind === 'team') {
       const team = teams.find((t) => t.id === id);
       setPendingDelete({ kind: 'purge-team', team: team ?? ({ id, name: title } as Team) });
+    } else if (kind === 'org') {
+      const org = organizations.find((o) => o.id === id);
+      setPendingDelete({ kind: 'purge-org', org: org ?? ({ id, name: title } as Organization) });
     } else {
       const note = notes.find((n) => n.id === id);
       setPendingDelete({ kind: 'purge-note', note: note ?? ({ id, title } as Note) });
@@ -539,6 +603,14 @@ function SidebarContent({
           onAction: () => restoreTrash('team', team.id),
         });
         if (location.pathname === `/team/${team.id}`) navigate('/notes');
+      } else if (pendingDelete.kind === 'trash-org') {
+        const org = pendingDelete.org;
+        trashTab({ kind: 'org', id: org.id, title: org.name });
+        showToast(`Organisasi "${org.name}" dipindahkan ke Sampah`, {
+          label: 'Urungkan',
+          onAction: () => restoreTrash('org', org.id),
+        });
+        if (location.pathname === `/org/${org.id}`) navigate('/notes');
       } else if (pendingDelete.kind === 'trash-note') {
         const note = pendingDelete.note;
         const branch = noteBranch(note.id);
@@ -559,6 +631,18 @@ function SidebarContent({
         setTeams((prev) => prev.filter((t) => t.id !== team.id));
         notifyTeamsChanged();
         if (location.pathname === `/team/${team.id}`) navigate('/notes');
+      } else if (pendingDelete.kind === 'purge-org') {
+        const org = pendingDelete.org;
+        try {
+          await organizationApi.remove(org.id);
+        } catch (e) {
+          if (!isNotFound(e)) throw e;
+        }
+        restoreTrash('org', org.id);
+        showOrg(org.id);
+        setOrganizations((prev) => prev.filter((o) => o.id !== org.id));
+        notifyOrganizationsChanged();
+        if (location.pathname === `/org/${org.id}`) navigate('/notes');
       } else {
         const note = pendingDelete.note;
         try {
@@ -584,6 +668,9 @@ function SidebarContent({
     } catch {
       if (pendingDelete.kind === 'trash-team' || pendingDelete.kind === 'purge-team') {
         setTeamError('Gagal menghapus tim. Coba lagi.');
+      } else if (pendingDelete.kind === 'trash-org' || pendingDelete.kind === 'purge-org') {
+        setOrgError('Gagal menghapus organisasi. Coba lagi.');
+        showToast('Gagal menghapus organisasi. Coba lagi.');
       } else {
         setCreateError('Gagal menghapus tab. Coba lagi.');
       }
@@ -598,6 +685,7 @@ function SidebarContent({
     for (const item of items) {
       try {
         if (item.kind === 'team') await teamApi.remove(item.id);
+        else if (item.kind === 'org') await organizationApi.remove(item.id);
         else await noteApi.remove(item.id);
       } catch (e) {
         // Error beneran (jaringan/500): biarkan di sampah, lanjut.
@@ -606,6 +694,9 @@ function SidebarContent({
       }
       if (item.kind === 'team') {
         setTeams((prev) => prev.filter((t) => t.id !== item.id));
+      } else if (item.kind === 'org') {
+        showOrg(item.id);
+        setOrganizations((prev) => prev.filter((o) => o.id !== item.id));
       } else {
         setNotes((prev) => prev.filter((n) => n.id !== item.id));
         for (const to of privatPathsOfId(item.id)) {
@@ -617,6 +708,7 @@ function SidebarContent({
       restoreTrash(item.kind, item.id);
     }
     notifyTeamsChanged();
+    notifyOrganizationsChanged();
     notifyNotesChanged();
   }
 
@@ -649,6 +741,17 @@ function SidebarContent({
 
   function handleUnarchiveTeam(team: Team) {
     showTeam(team.id);
+    setCtxMenu(null);
+  }
+
+  function handleArchiveOrg(org: Organization) {
+    hideOrg(org.id);
+    setCtxMenu(null);
+    if (location.pathname === `/org/${org.id}`) navigate('/notes');
+  }
+
+  function handleUnarchiveOrg(org: Organization) {
+    showOrg(org.id);
     setCtxMenu(null);
   }
 
@@ -746,47 +849,9 @@ function SidebarContent({
     }
   }
 
-  function handleQuickAddTeam() {
+  function openCreateTeamModal() {
     setTeamError(null);
-    setTeamDialog('buat-langsung');
-  }
-
-  function openTeamDialog() {
-    setJoinCode('');
-    setJoinError(null);
-    setJoining(false);
-    setTeamDialog('pilih');
-  }
-
-  function closeTeamDialog() {
-    if (!joining) setTeamDialog(null);
-  }
-
-  function openJoinForm() {
-    setJoinCode('');
-    setJoinError(null);
-    setJoining(false);
-    setTeamDialog('kode');
-  }
-
-  async function handleJoinTeam() {
-    const code = joinCode.trim().toUpperCase();
-    if (code.length === 0 || joining) return;
-    setJoining(true);
-    setJoinError(null);
-    try {
-      const req = await teamApi.joinTeam(code);
-      notifyTeamsChanged();
-      setTeamDialog(null);
-      showToast(`Permintaan terkirim. Menunggu persetujuan admin "${req.team?.name ?? 'tim'}".`);
-    } catch (err: unknown) {
-      setJoinError(
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-          'Gagal masuk tim. Coba lagi.',
-      );
-    } finally {
-      setJoining(false);
-    }
+    setCreateTeamOpen(true);
   }
 
   function startNavEdit(to: string, currentLabel: string) {
@@ -855,86 +920,185 @@ function SidebarContent({
     }
   }
 
-  const teamAvatarInputRef = useRef<HTMLInputElement>(null);
-  const teamAvatarTargetRef = useRef<Team | null>(null);
+  function startOrgEdit(org: Organization) {
+    if (!canManageOrgInfo(org)) return;
+    onRequestExpand?.();
+    setEditFromShortcut(false);
+    setEditFromFavorit(false);
+    setEditingOrg(org.id);
+    setOrgDraft(org.name);
+    setOrgError(null);
+  }
 
-  async function handleChangeTeamAvatar(e: React.ChangeEvent<HTMLInputElement>) {
+  async function commitOrgEdit(org: Organization) {
+    if (editingOrg !== org.id) return;
+    const next = orgDraft.trim();
+    setEditingOrg(null);
+    setOrgDraft('');
+    if (!next || next === org.name) return;
+    const snapshot = organizations;
+    setOrganizations((prev) => prev.map((o) => (o.id === org.id ? { ...o, name: next } : o)));
+    try {
+      const updated = await organizationApi.update(org.id, { name: next });
+      setOrganizations((prev) => prev.map((o) => (o.id === org.id ? { ...o, ...updated } : o)));
+      notifyOrganizationsChanged();
+    } catch {
+      setOrganizations(snapshot);
+      setOrgError('Gagal mengganti nama organisasi. Coba lagi.');
+      showToast('Gagal mengganti nama organisasi. Coba lagi.');
+    }
+  }
+
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const avatarTargetRef = useRef<
+    { kind: 'team'; item: Team } | { kind: 'org'; item: Organization } | null
+  >(null);
+
+  async function handleChangeEntityAvatar(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    const target = teamAvatarTargetRef.current;
-    teamAvatarTargetRef.current = null;
+    const target = avatarTargetRef.current;
+    avatarTargetRef.current = null;
     if (!file || !target) return;
     try {
       const dataUrl = await fileToAvatarDataUrl(file);
-      const snapshot = teams;
-      setTeamIcon(target.id, null);
-      setTeams((prev) => prev.map((t) => (t.id === target.id ? { ...t, avatarUrl: dataUrl } : t)));
-      try {
-        const updated = await teamApi.update(target.id, { avatarUrl: dataUrl });
-        setTeams((prev) => prev.map((t) => (t.id === target.id ? { ...t, ...updated } : t)));
-        notifyTeamsChanged();
-        showToast('Gambar tim diperbarui.');
-      } catch {
-        setTeams(snapshot);
-        showToast('Gagal mengganti gambar tim. Coba lagi.');
+      if (target.kind === 'team') {
+        const team = target.item;
+        const snapshot = teams;
+        setTeamIcon(team.id, null);
+        setTeams((prev) => prev.map((t) => (t.id === team.id ? { ...t, avatarUrl: dataUrl } : t)));
+        try {
+          const updated = await teamApi.update(team.id, { avatarUrl: dataUrl });
+          setTeams((prev) => prev.map((t) => (t.id === team.id ? { ...t, ...updated } : t)));
+          notifyTeamsChanged();
+          showToast('Gambar tim diperbarui.');
+        } catch {
+          setTeams(snapshot);
+          showToast('Gagal mengganti gambar tim. Coba lagi.');
+        }
+      } else {
+        const org = target.item;
+        const snapshot = organizations;
+        setOrganizations((prev) =>
+          prev.map((o) => (o.id === org.id ? { ...o, avatarUrl: dataUrl } : o)),
+        );
+        try {
+          const updated = await organizationApi.update(org.id, { avatarUrl: dataUrl });
+          setOrganizations((prev) =>
+            prev.map((o) => (o.id === org.id ? { ...o, ...updated } : o)),
+          );
+          notifyOrganizationsChanged();
+          showToast('Gambar organisasi diperbarui.');
+        } catch {
+          setOrganizations(snapshot);
+          showToast('Gagal mengganti gambar organisasi. Coba lagi.');
+        }
       }
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Gagal memproses gambar.');
     }
   }
 
-  async function handleRemoveTeamAvatar(target: Team) {
-    const snapshot = teams;
-    setTeamIcon(target.id, null);
-    setTeams((prev) => prev.map((t) => (t.id === target.id ? { ...t, avatarUrl: null } : t)));
+  async function handleRemoveEntityAvatar(
+    target: { kind: 'team'; item: Team } | { kind: 'org'; item: Organization },
+  ) {
+    if (target.kind === 'team') {
+      const team = target.item;
+      const snapshot = teams;
+      setTeamIcon(team.id, null);
+      setTeams((prev) => prev.map((t) => (t.id === team.id ? { ...t, avatarUrl: null } : t)));
+      try {
+        const updated = await teamApi.update(team.id, { avatarUrl: null });
+        setTeams((prev) => prev.map((t) => (t.id === team.id ? { ...t, ...updated } : t)));
+        notifyTeamsChanged();
+        showToast('Gambar tim dihapus.');
+      } catch {
+        setTeams(snapshot);
+        showToast('Gagal menghapus gambar tim.');
+      }
+      return;
+    }
+    const org = target.item;
+    const snapshot = organizations;
+    setOrganizations((prev) => prev.map((o) => (o.id === org.id ? { ...o, avatarUrl: null } : o)));
     try {
-      const updated = await teamApi.update(target.id, { avatarUrl: null });
-      setTeams((prev) => prev.map((t) => (t.id === target.id ? { ...t, ...updated } : t)));
-      notifyTeamsChanged();
-      showToast('Gambar tim dihapus.');
+      const updated = await organizationApi.update(org.id, { avatarUrl: null });
+      setOrganizations((prev) => prev.map((o) => (o.id === org.id ? { ...o, ...updated } : o)));
+      notifyOrganizationsChanged();
+      showToast('Gambar organisasi dihapus.');
     } catch {
-      setTeams(snapshot);
-      showToast('Gagal menghapus gambar tim.');
+      setOrganizations(snapshot);
+      showToast('Gagal menghapus gambar organisasi.');
     }
   }
 
-  const [editingDescTeam, setEditingDescTeam] = useState<Team | null>(null);
-  const [teamDescDraft, setTeamDescDraft] = useState('');
-  const [savingTeamDesc, setSavingTeamDesc] = useState(false);
+  const [editingDesc, setEditingDesc] = useState<
+    { kind: 'team'; item: Team } | { kind: 'org'; item: Organization } | null
+  >(null);
+  const [descDraft, setDescDraft] = useState('');
+  const [savingDesc, setSavingDesc] = useState(false);
 
   function openEditTeamDesc(team: Team) {
     const fresh = teams.find((t) => t.id === team.id) ?? team;
-    setEditingDescTeam(fresh);
-    setTeamDescDraft(fresh.description ?? '');
+    setEditingDesc({ kind: 'team', item: fresh });
+    setDescDraft(fresh.description ?? '');
   }
 
-  async function handleSaveTeamDesc(e: React.FormEvent) {
+  function openEditOrgDesc(org: Organization) {
+    const fresh = organizations.find((o) => o.id === org.id) ?? org;
+    setEditingDesc({ kind: 'org', item: fresh });
+    setDescDraft(fresh.description ?? '');
+  }
+
+  async function handleSaveEntityDesc(e: React.FormEvent) {
     e.preventDefault();
-    if (!editingDescTeam || savingTeamDesc) return;
-    const target = editingDescTeam;
-    const nextDesc = teamDescDraft.trim() || null;
-    if ((target.description ?? null) === nextDesc) {
-      setEditingDescTeam(null);
+    if (!editingDesc || savingDesc) return;
+    const nextDesc = descDraft.trim() || null;
+    if ((editingDesc.item.description ?? null) === nextDesc) {
+      setEditingDesc(null);
       return;
     }
-    setSavingTeamDesc(true);
-    const snapshot = teams;
-    setTeams((prev) =>
-      prev.map((t) => (t.id === target.id ? { ...t, description: nextDesc } : t)),
+    setSavingDesc(true);
+    if (editingDesc.kind === 'team') {
+      const target = editingDesc.item;
+      const snapshot = teams;
+      setTeams((prev) =>
+        prev.map((t) => (t.id === target.id ? { ...t, description: nextDesc } : t)),
+      );
+      try {
+        const updated = await teamApi.update(target.id, { description: nextDesc });
+        setTeams((prev) =>
+          prev.map((t) => (t.id === target.id ? { ...t, ...updated } : t)),
+        );
+        notifyTeamsChanged();
+        setEditingDesc(null);
+        showToast('Deskripsi tim diperbarui.');
+      } catch {
+        setTeams(snapshot);
+        showToast('Gagal menyimpan deskripsi tim. Coba lagi.');
+      } finally {
+        setSavingDesc(false);
+      }
+      return;
+    }
+    const target = editingDesc.item;
+    const snapshot = organizations;
+    setOrganizations((prev) =>
+      prev.map((o) => (o.id === target.id ? { ...o, description: nextDesc } : o)),
     );
     try {
-      const updated = await teamApi.update(target.id, { description: nextDesc });
-      setTeams((prev) =>
-        prev.map((t) => (t.id === target.id ? { ...t, ...updated } : t)),
+      const updated = await organizationApi.update(target.id, { description: nextDesc });
+      setOrganizations((prev) =>
+        prev.map((o) => (o.id === target.id ? { ...o, ...updated } : o)),
       );
-      notifyTeamsChanged();
-      setEditingDescTeam(null);
-      showToast('Deskripsi tim diperbarui.');
+      notifyOrganizationsChanged();
+      setEditingDesc(null);
+      showToast('Deskripsi organisasi diperbarui.');
     } catch {
-      setTeams(snapshot);
-      showToast('Gagal menyimpan deskripsi tim. Coba lagi.');
+      setOrganizations(snapshot);
+      showToast('Gagal menyimpan deskripsi organisasi. Coba lagi.');
     } finally {
-      setSavingTeamDesc(false);
+      setSavingDesc(false);
     }
   }
 
@@ -1007,6 +1171,22 @@ function SidebarContent({
     () => visibleTeams.filter((t) => starred.includes(t.id)),
     [visibleTeams, starred],
   );
+  const orderedOrganizations = useMemo(
+    () => sortItems('organizations', organizations, (o) => o.id),
+    [sortItems, organizations],
+  );
+  const visibleOrgs = useMemo(
+    () => orderedOrganizations.filter((o) => !hiddenOrgs.includes(o.id) && !trashedKeys.has(o.id)),
+    [orderedOrganizations, hiddenOrgs, trashedKeys],
+  );
+  const archivedOrgs = useMemo(
+    () => orderedOrganizations.filter((o) => hiddenOrgs.includes(o.id) && !trashedKeys.has(o.id)),
+    [orderedOrganizations, hiddenOrgs, trashedKeys],
+  );
+  const favoritOrgs = useMemo(
+    () => visibleOrgs.filter((o) => starred.includes(o.id)),
+    [visibleOrgs, starred],
+  );
   // Arsip privat tanpa yang sudah masuk Sampah. Path polos lawas
   // (/notes, /dashboard, /daily) bukan tab lagi jadi disembunyikan dari arsip.
   // Label shortcut live dari target; target hilang -> "Tidak tersedia".
@@ -1028,12 +1208,18 @@ function SidebarContent({
             ? { ...s, to: `/team/${t.id}`, label: t.name, missing: false }
             : { ...s, to: '', label: 'Tidak tersedia', missing: true };
         }
+        if (s.kind === 'org') {
+          const o = organizations.find((x) => x.id === s.ref && !trashedKeys.has(x.id));
+          return o
+            ? { ...s, to: `/org/${o.id}`, label: o.name, missing: false }
+            : { ...s, to: '', label: 'Tidak tersedia', missing: true };
+        }
         const n = notes.find((x) => x.id === s.ref && !trashedKeys.has(privatPathOf(x)));
         return n
           ? { ...s, to: privatPathOf(n), label: n.title || 'Tanpa judul', missing: false }
           : { ...s, to: '', label: 'Tidak tersedia', missing: true };
       }),
-    [shortcuts, teams, notes, navLabels, trashedKeys],
+    [shortcuts, teams, organizations, notes, navLabels, trashedKeys],
   );
   // Pin shortcut: cek, lepas, dan mulai rename dari baris mana pun.
   const isPinned = (kind: string, ref: string) =>
@@ -1046,6 +1232,10 @@ function SidebarContent({
     if (row.kind === 'team') {
       const t = teams.find((x) => x.id === row.ref);
       if (t) startTeamEdit(t);
+    } else if (row.kind === 'org') {
+      const o = organizations.find((x) => x.id === row.ref);
+      if (!o || !canManageOrgInfo(o)) return;
+      startOrgEdit(o);
     } else if (row.kind === 'note') {
       const n = notes.find((x) => x.id === row.ref);
       if (n) startNoteEdit(n);
@@ -1055,10 +1245,19 @@ function SidebarContent({
     // start*Edit mematikan flag; nyalakan lagi setelahnya.
     setEditFromShortcut(true);
   };
-  const beginFavoritRename = (entry: PrivatEntry | { kind: 'team'; key: string; team: Team }) => {
+  const beginFavoritRename = (
+    entry:
+      | PrivatEntry
+      | { kind: 'team'; key: string; team: Team }
+      | { kind: 'org'; key: string; org: Organization },
+  ) => {
     if (entry.kind === 'team') {
       const t = teams.find((x) => x.id === entry.team.id);
       if (t) startTeamEdit(t);
+    } else if (entry.kind === 'org') {
+      const o = organizations.find((x) => x.id === entry.org.id);
+      if (!o || !canManageOrgInfo(o)) return;
+      startOrgEdit(o);
     } else {
       const n = notes.find((x) => x.id === entry.note.id);
       if (n) startNoteEdit(n);
@@ -1072,18 +1271,15 @@ function SidebarContent({
 
   const privatKeys = privatEntries.map((e) => e.key);
   const teamKeys = visibleTeams.map((t) => t.id);
-  const orderedOrganizations = useMemo(
-    () => sortItems('organizations', organizations, (o) => o.id),
-    [sortItems, organizations],
-  );
-  const orgKeys = orderedOrganizations.map((o) => o.id);
+  const orgKeys = visibleOrgs.map((o) => o.id);
   // Kunci alias baris Favorit, seurutan dengan render di bawah.
   const favKeys = useMemo(
     () => [
       ...favoritEntries.map((e) => `fav:${e.key}`),
       ...favoritTeams.map((t) => `fav:${t.id}`),
+      ...favoritOrgs.map((o) => `fav:${o.id}`),
     ],
-    [favoritEntries, favoritTeams],
+    [favoritEntries, favoritTeams, favoritOrgs],
   );
   // Urutan shortcut tersimpan per-user (key 'shortcut'); baris tanpa urutan
   // tersimpan menempel di akhir sesuai urutan bawaan.
@@ -1150,11 +1346,7 @@ function SidebarContent({
     if (org) {
       return {
         title: org.name,
-        icon: (
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-perrific-violet/20 bg-perrific-violet/10 text-perrific-violet">
-            <Building2 size={14} strokeWidth={1.6} />
-          </span>
-        ),
+        icon: renderOrgBadgeHelper(org),
       };
     }
     const shortcut = shortcutRows.find((s) => s.id === activeDragId);
@@ -1186,7 +1378,7 @@ function SidebarContent({
     if (ob !== realKey || ab === realKey) return null;
     const al = homeListOf(ab);
     if (!al || homeListOf(ob) !== al) return null;
-    const keys = al === 'privat' ? privatKeys : teamKeys;
+    const keys = al === 'privat' ? privatKeys : al === 'teams' ? teamKeys : orgKeys;
     const from = keys.indexOf(ab);
     const to = keys.indexOf(ob);
     if (from < 0 || to < 0) return null;
@@ -1347,7 +1539,16 @@ function SidebarContent({
             ),
             key: ctxMenu.team.id,
           }
-        : ctxMenu.kind === 'shortcut'
+        : ctxMenu.kind === 'org'
+          ? {
+              section: 'organizations',
+              listKeys: withClickedKey(
+                visibleOrgs.map((o) => o.id),
+                ctxMenu.org.id,
+              ),
+              key: ctxMenu.org.id,
+            }
+          : ctxMenu.kind === 'shortcut'
           ? {
               section: 'shortcut',
               listKeys: withClickedKey(
@@ -1368,13 +1569,15 @@ function SidebarContent({
             }
       : null;
   const menuMoveIdx = menuMoveTarget ? menuMoveTarget.listKeys.indexOf(menuMoveTarget.key) : -1;
-  const isArchivedTeamMenu = ctxMenu?.kind === 'team' && hiddenTeams.includes(ctxMenu.team.id);
-  const menuCanUp = menuMoveIdx > 0 && !isArchivedTeamMenu;
+  const isArchivedEntityMenu =
+    (ctxMenu?.kind === 'team' && hiddenTeams.includes(ctxMenu.team.id)) ||
+    (ctxMenu?.kind === 'org' && hiddenOrgs.includes(ctxMenu.org.id));
+  const menuCanUp = menuMoveIdx > 0 && !isArchivedEntityMenu;
   const menuCanDown =
     menuMoveTarget !== null &&
     menuMoveIdx >= 0 &&
     menuMoveIdx < menuMoveTarget.listKeys.length - 1 &&
-    !isArchivedTeamMenu;
+    !isArchivedEntityMenu;
 
   // Baris tab PRIVAT — dipakai di nav utama & daftar arsip (fitur identik:
   // klik navigasi, ⋮, double-click rename, klik kanan).
@@ -1562,9 +1765,40 @@ function SidebarContent({
     );
   };
 
+  const renderOrgBadge = (org: Organization) => renderOrgBadgeHelper(org);
+
   const renderOrgRow = (org: Organization) => {
     const to = `/org/${org.id}`;
     const hint = itemDropHint('organizations', org.id);
+    if (!editFromShortcut && !editFromFavorit && editingOrg === org.id) {
+      return (
+        <Fragment key={org.id}>
+          {hint === 'before' && <DropLine />}
+          <SortableTabRow id={org.id} as="li" disabled>
+            <div className={navRowClass(false)}>
+              {renderOrgBadge(org)}
+              <input
+                autoFocus
+                value={orgDraft}
+                onChange={(e) => setOrgDraft(e.target.value)}
+                onBlur={() => commitOrgEdit(org)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitOrgEdit(org);
+                  if (e.key === 'Escape') {
+                    setEditingOrg(null);
+                    setOrgDraft('');
+                  }
+                }}
+                maxLength={60}
+                aria-label={`Ubah nama organisasi ${org.name}`}
+                className="ml-2.5 min-w-0 flex-1 rounded-md border border-perrific-violet/40 bg-white px-1.5 py-0.5 text-sm focus:outline-none"
+              />
+            </div>
+          </SortableTabRow>
+          {hint === 'after' && <DropLine />}
+        </Fragment>
+      );
+    }
     return (
       <Fragment key={org.id}>
         {hint === 'before' && <DropLine />}
@@ -1577,14 +1811,13 @@ function SidebarContent({
           <NavLink
             to={to}
             className={({ isActive }) => `${navRowClass(isActive)} ${collapsed ? '' : 'pr-8'}`}
-            title={collapsed ? org.name : 'Seret untuk memindahkan'}
+            onDoubleClick={() => {
+              if (canManageOrgInfo(org)) startOrgEdit(org);
+            }}
+            onContextMenu={(e) => openCtxMenu(e, { kind: 'org', org })}
+            title={collapsed ? org.name : 'Seret untuk memindahkan • Klik kanan untuk opsi'}
           >
-            <span
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-perrific-violet/20 bg-perrific-violet/10 text-perrific-violet"
-              aria-hidden="true"
-            >
-              <Building2 size={14} strokeWidth={1.6} />
-            </span>
+            {renderOrgBadge(org)}
             <span
               className={`min-w-0 flex-1 truncate transition-[max-width,opacity,margin] duration-200 ease-in-out ${
                 collapsed ? 'ml-0 max-w-0 opacity-0' : 'ml-2.5 max-w-[220px] opacity-100'
@@ -1592,7 +1825,24 @@ function SidebarContent({
             >
               {org.name}
             </span>
+            {!collapsed && starred.includes(org.id) && (
+              <Star size={12} className="shrink-0 text-amber-400 fill-amber-400" aria-hidden="true" />
+            )}
           </NavLink>
+          {!collapsed && (
+            <button
+              type="button"
+              aria-label={`Opsi untuk ${org.name}`}
+              aria-haspopup="menu"
+              onClick={(e) => {
+                e.stopPropagation();
+                openCtxMenu(e, { kind: 'org', org });
+              }}
+              className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md bg-white/80 text-gray-400 opacity-0 shadow-sm backdrop-blur transition hover:bg-gray-100 hover:text-perrific-graphite focus:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+            >
+              <MoreHorizontal size={14} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+          )}
         </SortableTabRow>
         {hint === 'after' && <DropLine />}
       </Fragment>
@@ -1602,15 +1852,33 @@ function SidebarContent({
   // Baris Favorit: sortable dengan id alias `fav:<key>` (unik, tidak bentrok
   // dengan baris home yang sama). Drop diterjemahkan ke urutan home.
   // Rename inline di sini seperti Shortcut (double-click atau menu Ubah nama).
-  const renderFavoritRow = (entry: PrivatEntry | { kind: 'team'; key: string; team: Team }) => {
-    const key = entry.kind === 'team' ? entry.team.id : entry.key;
+  const renderFavoritRow = (
+    entry:
+      | PrivatEntry
+      | { kind: 'team'; key: string; team: Team }
+      | { kind: 'org'; key: string; org: Organization },
+  ) => {
+    const key =
+      entry.kind === 'team' ? entry.team.id : entry.kind === 'org' ? entry.org.id : entry.key;
     const favKey = `fav:${key}`;
     const hint = favHint(key);
-    const navTo = entry.kind === 'team' ? `/team/${entry.team.id}` : entry.key;
-    const label = entry.kind === 'team' ? entry.team.name : entry.note.title;
+    const navTo =
+      entry.kind === 'team'
+        ? `/team/${entry.team.id}`
+        : entry.kind === 'org'
+          ? `/org/${entry.org.id}`
+          : entry.key;
+    const label =
+      entry.kind === 'team'
+        ? entry.team.name
+        : entry.kind === 'org'
+          ? entry.org.name
+          : entry.note.title;
     const icon =
       entry.kind === 'team' ? (
         renderTeamBadge(entry.team)
+      ) : entry.kind === 'org' ? (
+        renderOrgBadge(entry.org)
       ) : navIcons[navTo] ? (
         <ActivityIcon name={navIcons[navTo]} className="h-4 w-4 shrink-0" />
       ) : (
@@ -1619,18 +1887,30 @@ function SidebarContent({
     const menuTarget =
       entry.kind === 'team'
         ? ({ kind: 'team', team: entry.team } as const)
-        : ({ kind: 'nav', to: navTo, label } as const);
+        : entry.kind === 'org'
+          ? ({ kind: 'org', org: entry.org } as const)
+          : ({ kind: 'nav', to: navTo, label } as const);
     const favTargetTeam = entry.kind === 'team' ? teams.find((t) => t.id === entry.team.id) : undefined;
+    const favTargetOrg =
+      entry.kind === 'org' ? organizations.find((o) => o.id === entry.org.id) : undefined;
     const favTargetNote =
-      entry.kind === 'team' ? undefined : notes.find((n) => n.id === entry.note.id);
+      entry.kind !== 'team' && entry.kind !== 'org'
+        ? notes.find((n) => n.id === entry.note.id)
+        : undefined;
     const isFavEditing =
       ((entry.kind === 'team' && editingTeam === entry.team.id && !!favTargetTeam) ||
-        (entry.kind !== 'team' && editingNoteId === entry.note.id && !!favTargetNote)) &&
+        (entry.kind === 'org' && editingOrg === entry.org.id && !!favTargetOrg) ||
+        (entry.kind !== 'team' &&
+          entry.kind !== 'org' &&
+          editingNoteId === entry.note.id &&
+          !!favTargetNote)) &&
       editFromFavorit &&
       !editFromShortcut;
     const cancelFavEdit = () => {
       setEditingTeam(null);
       setTeamDraft('');
+      setEditingOrg(null);
+      setOrgDraft('');
       setEditingNoteId(null);
       setNoteDraft('');
       setEditingNav(null);
@@ -1644,22 +1924,30 @@ function SidebarContent({
             {icon}
             <input
               autoFocus
-              value={entry.kind === 'team' ? teamDraft : noteDraft}
+              value={entry.kind === 'team' ? teamDraft : entry.kind === 'org' ? orgDraft : noteDraft}
               onChange={(e) =>
-                entry.kind === 'team' ? setTeamDraft(e.target.value) : setNoteDraft(e.target.value)
+                entry.kind === 'team'
+                  ? setTeamDraft(e.target.value)
+                  : entry.kind === 'org'
+                    ? setOrgDraft(e.target.value)
+                    : setNoteDraft(e.target.value)
               }
               onBlur={() => {
                 if (entry.kind === 'team' && favTargetTeam) commitTeamEdit(favTargetTeam);
-                else if (entry.kind !== 'team' && favTargetNote) commitNoteEdit(favTargetNote);
+                else if (entry.kind === 'org' && favTargetOrg) commitOrgEdit(favTargetOrg);
+                else if (entry.kind !== 'team' && entry.kind !== 'org' && favTargetNote)
+                  commitNoteEdit(favTargetNote);
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   if (entry.kind === 'team' && favTargetTeam) commitTeamEdit(favTargetTeam);
-                  else if (entry.kind !== 'team' && favTargetNote) commitNoteEdit(favTargetNote);
+                  else if (entry.kind === 'org' && favTargetOrg) commitOrgEdit(favTargetOrg);
+                  else if (entry.kind !== 'team' && entry.kind !== 'org' && favTargetNote)
+                    commitNoteEdit(favTargetNote);
                 }
                 if (e.key === 'Escape') cancelFavEdit();
               }}
-              maxLength={entry.kind === 'team' ? 60 : 120}
+              maxLength={entry.kind === 'team' || entry.kind === 'org' ? 60 : 120}
               aria-label={`Ubah nama ${label}`}
               className="ml-2.5 min-w-0 flex-1 rounded-md border border-perrific-violet/40 bg-white px-1.5 py-0.5 text-sm focus:outline-none"
             />
@@ -1914,7 +2202,7 @@ function SidebarContent({
             </span>
             <button
               type="button"
-              onClick={openTeamDialog}
+              onClick={openCreateTeamModal}
               title="Tim baru"
               aria-label="Tim baru"
               aria-haspopup="dialog"
@@ -1934,7 +2222,7 @@ function SidebarContent({
               {archivedTeams.length === 0 ? (
                 <button
                   type="button"
-                  onClick={handleQuickAddTeam}
+                  onClick={openCreateTeamModal}
                   className="mt-1 inline-flex items-center justify-center font-manrope text-xs font-semibold text-perrific-violet hover:underline"
                 >
                   + Buat tim
@@ -2005,25 +2293,49 @@ function SidebarContent({
           </div>
           <div className={`grid transition-[grid-template-rows] duration-200 ease-in-out ${organisasiOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
           <div className="overflow-hidden px-3">
-          {organizations.length === 0 ? (
+          {visibleOrgs.length === 0 ? (
             !collapsed && (
               <div className="mt-2 rounded-lg border border-dashed border-gray-300 px-3 py-4 text-center">
-                <p className="font-manrope text-xs text-perrific-graphite/50">Belum ada organisasi</p>
-                <button
-                  type="button"
-                  onClick={() => setCreateOrgOpen(true)}
-                  className="mt-1 inline-flex items-center justify-center font-manrope text-xs font-semibold text-perrific-violet hover:underline"
-                >
-                  + Buat organisasi
-                </button>
+                <p className="font-manrope text-xs text-perrific-graphite/50">
+                  {archivedOrgs.length > 0 ? 'Semua organisasi diarsipkan' : 'Belum ada organisasi'}
+                </p>
+                {archivedOrgs.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setCreateOrgOpen(true)}
+                    className="mt-1 inline-flex items-center justify-center font-manrope text-xs font-semibold text-perrific-violet hover:underline"
+                  >
+                    + Buat organisasi
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenArchive}
+                    className="mt-1 inline-flex items-center justify-center font-manrope text-xs font-semibold text-perrific-violet hover:underline"
+                  >
+                    Lihat arsip
+                  </button>
+                )}
+                {orgError && (
+                  <p role="alert" className="mt-2 font-manrope text-[11px] text-red-600">
+                    {orgError}
+                  </p>
+                )}
               </div>
             )
           ) : (
-            <SortableContext items={orgKeys} strategy={verticalListSortingStrategy}>
-              <ul className="mt-2 space-y-0.5" onClickCapture={suppressPostDragClick}>
-                {orderedOrganizations.map((org) => renderOrgRow(org))}
-              </ul>
-            </SortableContext>
+            <>
+              {!collapsed && orgError && (
+                <p role="alert" className="mt-1 px-3 font-manrope text-[11px] text-red-600">
+                  {orgError}
+                </p>
+              )}
+              <SortableContext items={orgKeys} strategy={verticalListSortingStrategy}>
+                <ul className="mt-2 space-y-0.5" onClickCapture={suppressPostDragClick}>
+                  {visibleOrgs.map((org) => renderOrgRow(org))}
+                </ul>
+              </SortableContext>
+            </>
           )}
           </div>
           </div>
@@ -2040,12 +2352,11 @@ function SidebarContent({
           }}
         />
       )}
-      {(teamDialog === 'buat' || teamDialog === 'buat-langsung') && (
+      {createTeamOpen && (
         <CreateTeamModal
           existingTeams={teams.filter((t) => !trashedKeys.has(t.id))}
           currentUserId={user?.id}
-          onBack={teamDialog === 'buat' ? () => setTeamDialog('pilih') : undefined}
-          onClose={closeTeamDialog}
+          onClose={() => setCreateTeamOpen(false)}
           onCreated={(created) => {
             setTeams((prev) =>
               prev.some((t) => t.id === created.id)
@@ -2053,134 +2364,10 @@ function SidebarContent({
                 : [...prev, created],
             );
             notifyTeamsChanged();
-            setTeamDialog(null);
+            setCreateTeamOpen(false);
             navigate(`/team/${created.id}`);
           }}
         />
-      )}
-      {(teamDialog === 'pilih' || teamDialog === 'kode') && (
-        <ModalShell
-          label={teamDialog === 'pilih' ? 'Tim baru' : 'Masuk tim'}
-          onClose={closeTeamDialog}
-        >
-          {teamDialog === 'pilih' ? (
-            <div>
-              <div className="mb-1 flex items-center justify-between px-1">
-                <p className="font-manrope text-sm font-bold text-perrific-graphite">Tim baru</p>
-                <button
-                  type="button"
-                  onClick={closeTeamDialog}
-                  aria-label="Tutup"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 transition hover:bg-gray-100 hover:text-perrific-graphite"
-                >
-                  <X size={14} strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </div>
-              <p className="px-1 pb-2 font-manrope text-xs text-perrific-graphite/50">Pilih cara membuat atau gabung tim.</p>
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => setTeamDialog('buat')}
-                  className="flex w-full items-center gap-3 rounded-xl border border-gray-200 px-3 py-2.5 text-left transition hover:border-perrific-violet hover:bg-perrific-violet/5"
-                >
-                  <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-perrific-violet/10 text-perrific-violet">
-                    <Plus size={15} strokeWidth={1.6} aria-hidden="true" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-manrope text-sm font-semibold text-perrific-graphite">
-                      Buat tim baru
-                    </span>
-                    <span className="block truncate font-manrope text-xs text-perrific-graphite/50">
-                      Atur nama, foto, dan anggota tim
-                    </span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openJoinForm}
-                  className="flex w-full items-center gap-3 rounded-xl border border-gray-200 px-3 py-2.5 text-left transition hover:border-perrific-violet hover:bg-perrific-violet/5"
-                >
-                  <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-600">
-                    <KeyRound size={15} strokeWidth={1.6} aria-hidden="true" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-manrope text-sm font-semibold text-perrific-graphite">
-                      Masuk tim dengan kode
-                    </span>
-                    <span className="block truncate font-manrope text-xs text-perrific-graphite/50">
-                      Gabung pakai kode 8 karakter
-                    </span>
-                  </span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div>
-              <div className="flex items-center justify-between px-1">
-                <button
-                  type="button"
-                  onClick={openTeamDialog}
-                  className="font-manrope text-xs font-semibold text-perrific-violet hover:underline"
-                >
-                  ← Kembali
-                </button>
-                <button
-                  type="button"
-                  onClick={closeTeamDialog}
-                  aria-label="Tutup"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 transition hover:bg-gray-100 hover:text-perrific-graphite"
-                >
-                  <X size={14} strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </div>
-              <p className="px-1 font-manrope text-sm font-bold text-perrific-graphite">Masuk tim</p>
-              <p className="px-1 pb-2 font-manrope text-xs text-perrific-graphite/50">
-                Minta kode 8 karakter ke admin tim, lalu masukkan di bawah ini.
-              </p>
-              <form
-                className="mt-3 space-y-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleJoinTeam();
-                }}
-              >
-                <input
-                  autoFocus
-                  value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
-                  placeholder="CONTOH01"
-                  maxLength={8}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="Kode tim"
-                  className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-center font-mono text-lg tracking-[0.2em] text-perrific-graphite placeholder:text-gray-300 focus:border-perrific-violet focus:bg-white focus:outline-none"
-                />
-                {joinError && (
-                  <p role="alert" className="font-manrope text-xs text-red-600">
-                    {joinError}
-                  </p>
-                )}
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => !joining && setTeamDialog(null)}
-                    disabled={joining}
-                    className="rounded-full px-4 py-2 font-manrope text-xs font-semibold text-gray-600 transition hover:bg-gray-100 disabled:opacity-50"
-                  >
-                    Batal
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={joining || joinCode.trim().length === 0}
-                    className="rounded-full bg-perrific-violet px-4 py-2 font-manrope text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
-                  >
-                    {joining ? 'Masuk…' : 'Masuk'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-        </ModalShell>
       )}
       {presetSections.includes('favorit') && (
         <div style={{ order: sectionOrder.indexOf('favorit') }} className={sectionOrder[0] === 'favorit' ? '' : 'mt-6'}>
@@ -2205,7 +2392,7 @@ function SidebarContent({
           </div>
           <div className={`grid transition-[grid-template-rows] duration-200 ease-in-out ${favoritOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
           <div className="overflow-hidden px-3">
-          {favoritEntries.length === 0 && favoritTeams.length === 0 ? (
+          {favoritEntries.length === 0 && favoritTeams.length === 0 && favoritOrgs.length === 0 ? (
             !collapsed && (
             <div className="mt-2 rounded-lg border border-dashed border-gray-300 px-3 py-4 text-center">
               <p className="font-manrope text-xs text-perrific-graphite/50">
@@ -2219,6 +2406,7 @@ function SidebarContent({
             <div className="mt-2 space-y-1" onClickCapture={suppressPostDragClick}>
               {favoritEntries.map((entry) => renderFavoritRow(entry))}
               {favoritTeams.map((team) => renderFavoritRow({ kind: 'team', key: team.id, team }))}
+              {favoritOrgs.map((org) => renderFavoritRow({ kind: 'org', key: org.id, org }))}
             </div>
             </SortableContext>
           )}
@@ -2272,9 +2460,12 @@ function SidebarContent({
               {orderedShortcutRows.map((r) => {
                 const hint = itemDropHint('shortcut', r.id);
                 const targetTeam = r.kind === 'team' ? teams.find((t) => t.id === r.ref) : undefined;
+                const targetOrg =
+                  r.kind === 'org' ? organizations.find((o) => o.id === r.ref) : undefined;
                 const targetNote = r.kind === 'note' ? notes.find((n) => n.id === r.ref) : undefined;
                 const isEditing =
                   ((r.kind === 'team' && editingTeam === r.ref && !!targetTeam) ||
+                    (r.kind === 'org' && editingOrg === r.ref && !!targetOrg) ||
                     (r.kind === 'note' && editingNoteId === r.ref && !!targetNote) ||
                     (r.kind === 'route' && editingNav === r.ref)) &&
                   editFromShortcut &&
@@ -2283,6 +2474,8 @@ function SidebarContent({
                 const cancelRowEdit = () => {
                   setEditingTeam(null);
                   setTeamDraft('');
+                  setEditingOrg(null);
+                  setOrgDraft('');
                   setEditingNoteId(null);
                   setNoteDraft('');
                   setEditingNav(null);
@@ -2309,28 +2502,40 @@ function SidebarContent({
                       <Link2 size={14} strokeWidth={1.6} className="shrink-0 text-gray-400" aria-hidden="true" />
                       <input
                         autoFocus
-                        value={r.kind === 'team' ? teamDraft : r.kind === 'note' ? noteDraft : navDraft}
+                        value={
+                          r.kind === 'team'
+                            ? teamDraft
+                            : r.kind === 'org'
+                              ? orgDraft
+                              : r.kind === 'note'
+                                ? noteDraft
+                                : navDraft
+                        }
                         onChange={(e) =>
                           r.kind === 'team'
                             ? setTeamDraft(e.target.value)
-                            : r.kind === 'note'
-                              ? setNoteDraft(e.target.value)
-                              : setNavDraft(e.target.value)
+                            : r.kind === 'org'
+                              ? setOrgDraft(e.target.value)
+                              : r.kind === 'note'
+                                ? setNoteDraft(e.target.value)
+                                : setNavDraft(e.target.value)
                         }
                         onBlur={() => {
                           if (r.kind === 'team' && targetTeam) commitTeamEdit(targetTeam);
+                          else if (r.kind === 'org' && targetOrg) commitOrgEdit(targetOrg);
                           else if (r.kind === 'note' && targetNote) commitNoteEdit(targetNote);
                           else if (r.kind === 'route') commitNavEdit();
                         }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             if (r.kind === 'team' && targetTeam) commitTeamEdit(targetTeam);
+                            else if (r.kind === 'org' && targetOrg) commitOrgEdit(targetOrg);
                             else if (r.kind === 'note' && targetNote) commitNoteEdit(targetNote);
                             else if (r.kind === 'route') commitNavEdit();
                           }
                           if (e.key === 'Escape') cancelRowEdit();
                         }}
-                        maxLength={r.kind === 'note' ? 120 : r.kind === 'team' ? 60 : 120}
+                        maxLength={r.kind === 'note' ? 120 : r.kind === 'team' || r.kind === 'org' ? 60 : 120}
                         aria-label={`Ubah nama ${r.label}`}
                         className="ml-2.5 min-w-0 flex-1 rounded-md border border-perrific-violet/40 bg-white px-1.5 py-0.5 text-sm focus:outline-none"
                       />
@@ -2598,6 +2803,12 @@ function SidebarContent({
                     .map((t) => ({ kind: 'team' as const, ref: t.id, label: t.name })),
                 },
                 {
+                  title: 'Organisasi',
+                  opts: orderedOrganizations
+                    .filter((o) => !trashedKeys.has(o.id))
+                    .map((o) => ({ kind: 'org' as const, ref: o.id, label: o.name })),
+                },
+                {
                   title: 'Catatan',
                   opts: notes
                     .filter((n) => !trashedKeys.has(notePath(n.id)))
@@ -2689,6 +2900,11 @@ function SidebarContent({
                     ? shortcutRows.find((r) => r.id === ctxMenu.shortcutId)
                     : null;
                 if (ctxMenu.kind === 'shortcut' && (!row || row.missing)) return null;
+                if (ctxMenu.kind === 'org' && !canManageOrgInfo(ctxMenu.org)) return null;
+                if (row?.kind === 'org') {
+                  const shortcutOrg = organizations.find((o) => o.id === row.ref);
+                  if (!shortcutOrg || !canManageOrgInfo(shortcutOrg)) return null;
+                }
                 return (
               <button
                 type="button"
@@ -2705,6 +2921,8 @@ function SidebarContent({
                     else startNavEdit(ctxMenu.to, ctxMenu.label);
                   } else if (ctxMenu.kind === 'team') {
                     startTeamEdit(ctxMenu.team);
+                  } else if (ctxMenu.kind === 'org') {
+                    startOrgEdit(ctxMenu.org);
                   } else if (row) {
                     beginShortcutRename(row);
                   }
@@ -2747,9 +2965,9 @@ function SidebarContent({
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      teamAvatarTargetRef.current = ctxMenu.team;
+                      avatarTargetRef.current = { kind: 'team', item: ctxMenu.team };
                       setCtxMenu(null);
-                      teamAvatarInputRef.current?.click();
+                      avatarInputRef.current?.click();
                     }}
                     className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
                   >
@@ -2763,7 +2981,52 @@ function SidebarContent({
                       onClick={() => {
                         const target = ctxMenu.team;
                         setCtxMenu(null);
-                        void handleRemoveTeamAvatar(target);
+                        void handleRemoveEntityAvatar({ kind: 'team', item: target });
+                      }}
+                      className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
+                    >
+                      <X size={14} strokeWidth={1.6} />
+                      Hapus gambar
+                    </button>
+                  )}
+                </>
+              )}
+              {ctxMenu.kind === 'org' && canManageOrgInfo(ctxMenu.org) && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = ctxMenu.org;
+                      setCtxMenu(null);
+                      openEditOrgDesc(target);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
+                  >
+                    <AlignLeft size={14} strokeWidth={1.6} />
+                    Edit deskripsi
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      avatarTargetRef.current = { kind: 'org', item: ctxMenu.org };
+                      setCtxMenu(null);
+                      avatarInputRef.current?.click();
+                    }}
+                    className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
+                  >
+                    <ImageIcon size={14} strokeWidth={1.6} />
+                    Ganti gambar
+                  </button>
+                  {ctxMenu.org.avatarUrl && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const target = ctxMenu.org;
+                        setCtxMenu(null);
+                        void handleRemoveEntityAvatar({ kind: 'org', item: target });
                       }}
                       className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
                     >
@@ -2906,70 +3169,93 @@ function SidebarContent({
                     );
                   })()}
                 </>
-              ) : ctxMenu.kind === 'team' ? (
-                <>
-                  {hiddenTeams.includes(ctxMenu.team.id) ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleUnarchiveTeam(ctxMenu.team)}
-                      className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
-                    >
-                      <Eye size={14} strokeWidth={1.6} />
-                      Keluarkan dari arsip
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleArchiveTeam(ctxMenu.team)}
-                      className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
-                    >
-                      <Archive size={14} strokeWidth={1.6} />
-                      Arsipkan
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      toggleStar(ctxMenu.team.id);
-                      setCtxMenu(null);
-                    }}
-                    className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
-                  >
-                    <Star
-                      size={14}
-                      strokeWidth={1.6}
-                      className={starred.includes(ctxMenu.team.id) ? 'fill-amber-400 text-amber-400' : ''}
-                    />
-                    {starred.includes(ctxMenu.team.id) ? 'Hapus dari Favorit' : 'Favorit'}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      if (isPinned('team', ctxMenu.team.id)) unpinShortcut('team', ctxMenu.team.id);
-                      else addShortcut({ kind: 'team', ref: ctxMenu.team.id });
-                      setCtxMenu(null);
-                    }}
-                    className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
-                  >
-                    <Link2 size={14} strokeWidth={1.6} />
-                    {isPinned('team', ctxMenu.team.id) ? 'Hapus shortcut' : 'Tambahkan ke shortcut'}
-                  </button>
-                  {isTeamAdmin(ctxMenu.team) && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleDeleteTeam(ctxMenu.team)}
-                      className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-red-600 transition hover:bg-red-50"
-                    >
-                      <Trash2 size={14} strokeWidth={1.6} />
-                      Hapus tim
-                    </button>
-                  )}
-                </>
+              ) : ctxMenu.kind === 'team' || ctxMenu.kind === 'org' ? (
+                (() => {
+                  const isTeam = ctxMenu.kind === 'team';
+                  const entityId = isTeam ? ctxMenu.team.id : ctxMenu.org.id;
+                  const isArchived = isTeam
+                    ? hiddenTeams.includes(entityId)
+                    : hiddenOrgs.includes(entityId);
+                  const canDelete = isTeam
+                    ? isTeamAdmin(ctxMenu.team)
+                    : isOrgAdmin(ctxMenu.org);
+                  const shortcutKind = isTeam ? 'team' : 'org';
+                  return (
+                    <>
+                      {isArchived ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() =>
+                            isTeam
+                              ? handleUnarchiveTeam(ctxMenu.team)
+                              : handleUnarchiveOrg(ctxMenu.org)
+                          }
+                          className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
+                        >
+                          <Eye size={14} strokeWidth={1.6} />
+                          Keluarkan dari arsip
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() =>
+                            isTeam
+                              ? handleArchiveTeam(ctxMenu.team)
+                              : handleArchiveOrg(ctxMenu.org)
+                          }
+                          className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
+                        >
+                          <Archive size={14} strokeWidth={1.6} />
+                          Arsipkan
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          toggleStar(entityId);
+                          setCtxMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
+                      >
+                        <Star
+                          size={14}
+                          strokeWidth={1.6}
+                          className={starred.includes(entityId) ? 'fill-amber-400 text-amber-400' : ''}
+                        />
+                        {starred.includes(entityId) ? 'Hapus dari Favorit' : 'Favorit'}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          if (isPinned(shortcutKind, entityId)) unpinShortcut(shortcutKind, entityId);
+                          else addShortcut({ kind: shortcutKind, ref: entityId });
+                          setCtxMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-gray-600 transition hover:bg-gray-100 hover:text-perrific-graphite"
+                      >
+                        <Link2 size={14} strokeWidth={1.6} />
+                        {isPinned(shortcutKind, entityId) ? 'Hapus shortcut' : 'Tambahkan ke shortcut'}
+                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() =>
+                            isTeam ? handleDeleteTeam(ctxMenu.team) : handleDeleteOrg(ctxMenu.org)
+                          }
+                          className="flex w-full items-center gap-2.5 px-3 py-2.5 font-manrope text-sm font-medium text-red-600 transition hover:bg-red-50"
+                        >
+                          <Trash2 size={14} strokeWidth={1.6} />
+                          {isTeam ? 'Hapus tim' : 'Hapus organisasi'}
+                        </button>
+                      )}
+                    </>
+                  );
+                })()
               ) : (
                 <>
                   <button
@@ -3034,9 +3320,11 @@ function SidebarContent({
                 const to =
                   item.kind === 'team'
                     ? `/team/${item.id}`
-                    : targetNote
-                      ? privatPathOf(targetNote)
-                      : notePath(item.id);
+                    : item.kind === 'org'
+                      ? `/org/${item.id}`
+                      : targetNote
+                        ? privatPathOf(targetNote)
+                        : notePath(item.id);
                 const left = trashDaysLeft(item);
                 return (
                   <li
@@ -3090,11 +3378,15 @@ function SidebarContent({
             ? 'Hapus?'
             : pendingDelete.kind === 'trash-team'
               ? `Pindahkan tim "${pendingDelete.team.name}" ke Sampah?`
-              : pendingDelete.kind === 'trash-note'
-                ? `Pindahkan tab "${pendingDelete.note.title}" ke Sampah?`
-                : pendingDelete.kind === 'purge-team'
-                  ? `Hapus permanen tim "${pendingDelete.team.name}"?`
-                  : `Hapus permanen tab "${pendingDelete.note.title}"?`
+              : pendingDelete.kind === 'trash-org'
+                ? `Pindahkan organisasi "${pendingDelete.org.name}" ke Sampah?`
+                : pendingDelete.kind === 'trash-note'
+                  ? `Pindahkan tab "${pendingDelete.note.title}" ke Sampah?`
+                  : pendingDelete.kind === 'purge-team'
+                    ? `Hapus permanen tim "${pendingDelete.team.name}"?`
+                    : pendingDelete.kind === 'purge-org'
+                      ? `Hapus permanen organisasi "${pendingDelete.org.name}"?`
+                      : `Hapus permanen tab "${pendingDelete.note.title}"?`
         }
         message={
           !pendingDelete || pendingDelete.kind.startsWith('trash')
@@ -3122,72 +3414,76 @@ function SidebarContent({
         onConfirm={purgeEmptyTrash}
       />
       <input
-        ref={teamAvatarInputRef}
+        ref={avatarInputRef}
         type="file"
         accept="image/*"
-        onChange={handleChangeTeamAvatar}
+        onChange={handleChangeEntityAvatar}
         className="hidden"
       />
-      {editingDescTeam && (
+      {editingDesc && (
         <ModalShell
-          label="Edit deskripsi tim"
-          onClose={() => !savingTeamDesc && setEditingDescTeam(null)}
+          label={editingDesc.kind === 'team' ? 'Edit deskripsi tim' : 'Edit deskripsi organisasi'}
+          onClose={() => !savingDesc && setEditingDesc(null)}
         >
           <div className="mb-1 flex items-center justify-between px-1">
             <div className="min-w-0">
               <p className="font-manrope text-sm font-bold text-perrific-graphite">
-                Edit deskripsi tim
+                {editingDesc.kind === 'team' ? 'Edit deskripsi tim' : 'Edit deskripsi organisasi'}
               </p>
               <p className="truncate font-manrope text-xs text-perrific-graphite/50">
-                {editingDescTeam.name}
+                {editingDesc.item.name}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => !savingTeamDesc && setEditingDescTeam(null)}
+              onClick={() => !savingDesc && setEditingDesc(null)}
               aria-label="Tutup"
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-gray-400 transition hover:bg-gray-100 hover:text-perrific-graphite"
             >
               <X size={14} strokeWidth={1.6} />
             </button>
           </div>
-          <form onSubmit={handleSaveTeamDesc} className="mt-3 space-y-3">
+          <form onSubmit={handleSaveEntityDesc} className="mt-3 space-y-3">
             <div>
               <textarea
                 autoFocus
                 rows={3}
-                value={teamDescDraft}
-                onChange={(e) => setTeamDescDraft(e.target.value)}
+                value={descDraft}
+                onChange={(e) => setDescDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
-                    void handleSaveTeamDesc(e);
+                    void handleSaveEntityDesc(e);
                   }
                 }}
-                placeholder="Tulis deskripsi singkat tim (kosongkan untuk menghapus)…"
+                placeholder={
+                  editingDesc.kind === 'team'
+                    ? 'Tulis deskripsi singkat tim (kosongkan untuk menghapus)…'
+                    : 'Tulis deskripsi singkat organisasi (kosongkan untuk menghapus)…'
+                }
                 maxLength={500}
-                aria-label="Deskripsi tim"
+                aria-label={editingDesc.kind === 'team' ? 'Deskripsi tim' : 'Deskripsi organisasi'}
                 className="w-full resize-none rounded-xl border border-gray-200 bg-white px-3 py-2.5 font-manrope text-sm text-perrific-graphite placeholder:text-gray-400 focus:border-perrific-violet focus:outline-none focus:ring-2 focus:ring-perrific-violet/20"
               />
               <p className="mt-1 text-right font-mono text-[11px] text-gray-400">
-                {teamDescDraft.length}/500
+                {descDraft.length}/500
               </p>
             </div>
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => !savingTeamDesc && setEditingDescTeam(null)}
-                disabled={savingTeamDesc}
+                onClick={() => !savingDesc && setEditingDesc(null)}
+                disabled={savingDesc}
                 className="rounded-full px-4 py-2 font-manrope text-xs font-semibold text-gray-600 transition hover:bg-gray-100 disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                disabled={savingTeamDesc}
+                disabled={savingDesc}
                 className="rounded-full bg-perrific-violet px-4 py-2 font-manrope text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
               >
-                {savingTeamDesc ? 'Menyimpan…' : 'Simpan'}
+                {savingDesc ? 'Menyimpan…' : 'Simpan'}
               </button>
             </div>
           </form>
@@ -3225,9 +3521,11 @@ export default function AppLayout() {
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
 
   const { hidden: hiddenNav, show: showNav, showAll: showAllNav } = useHiddenNav(user?.id);
   const { hidden: hiddenTeams, show: showTeam, showAll: showAllTeams } = useHiddenTeams(user?.id);
+  const { hidden: hiddenOrgs, show: showOrg, showAll: showAllOrgs } = useHiddenOrgs(user?.id);
   const { starred } = useFavorites(user?.id);
   const { items: trashItems } = useTrash(user?.id);
   const { map: navIcons } = useSyncedMap('purrific:navIcons', user?.id);
@@ -3301,11 +3599,43 @@ export default function AppLayout() {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    const fetchOrgs = () => {
+      organizationApi
+        .listMine()
+        .then((list) => {
+          if (!cancelled) setOrganizations(list);
+        })
+        .catch(() => {
+          if (!cancelled) setOrganizations([]);
+        });
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === ORGANIZATIONS_CHANGED_EVENT) {
+        fetchOrgs();
+      }
+    };
+    fetchOrgs();
+    window.addEventListener(ORGANIZATIONS_CHANGED_EVENT, fetchOrgs);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(ORGANIZATIONS_CHANGED_EVENT, fetchOrgs);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
   const trashedKeys = useMemo(() => new Set(trashItems.map((t: TrashedItem) => t.id)), [trashItems]);
 
   const archivedTeams = useMemo(
     () => teams.filter((t) => hiddenTeams.includes(t.id) && !trashedKeys.has(t.id)),
     [teams, hiddenTeams, trashedKeys],
+  );
+
+  const archivedOrgs = useMemo(
+    () => organizations.filter((o) => hiddenOrgs.includes(o.id) && !trashedKeys.has(o.id)),
+    [organizations, hiddenOrgs, trashedKeys],
   );
 
   const archivedNav = useMemo(
@@ -3539,16 +3869,20 @@ export default function AppLayout() {
         onClose={handleCloseArchive}
         archivedNav={archivedNav}
         archivedTeams={archivedTeams}
+        archivedOrgs={archivedOrgs}
         notes={notes}
         navIcons={navIcons}
         starred={starred}
         onUnarchiveAll={() => {
           showAllNav();
           showAllTeams();
+          showAllOrgs();
         }}
         onUnarchiveNav={showNav}
         onUnarchiveTeam={showTeam}
+        onUnarchiveOrg={showOrg}
         renderTeamBadge={(team) => renderTeamBadgeHelper(team, teamIcons)}
+        renderOrgBadge={(org) => renderOrgBadgeHelper(org)}
       />
 
       {/* Drawer panel edit sidebar dengan tombol X di pojok kiri atas */}
