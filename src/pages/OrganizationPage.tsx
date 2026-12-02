@@ -9,6 +9,8 @@ import ProposeProjectModal from '@/components/organization/ProposeProjectModal';
 import SendTaskModal from '@/components/organization/SendTaskModal';
 import ConnectTeamModal from '@/components/organization/ConnectTeamModal';
 import EditOrganizationModal from '@/components/organization/EditOrganizationModal';
+import AddOrganizationMemberModal from '@/components/organization/AddOrganizationMemberModal';
+import { APP_SIDEBAR_EVENT, isAppSidebarCollapsed } from '@/components/layout/AppLayout';
 import {
   Building2,
   Plus,
@@ -20,7 +22,6 @@ import {
   Settings,
   Users,
   ExternalLink,
-  Mail,
   UserPlus,
 } from 'lucide-react';
 import { ListCardsSkeleton } from '@/components/ui/loading';
@@ -58,8 +59,15 @@ export default function OrganizationPage() {
   const [sendTaskOpen, setSendTaskOpen] = useState(false);
   const [editOrgOpen, setEditOrgOpen] = useState(false);
   const [connectTeamOpen, setConnectTeamOpen] = useState(false);
-  const [addMemberEmail, setAddMemberEmail] = useState('');
-  const [addingMember, setAddingMember] = useState(false);
+  const [addMemberOpen, setAddMemberOpen] = useState(false);
+  // Offset pill fixed agar center ke area konten (di luar sidebar utama).
+  const [sbCollapsed, setSbCollapsed] = useState<boolean>(isAppSidebarCollapsed);
+
+  useEffect(() => {
+    const sync = () => setSbCollapsed(isAppSidebarCollapsed());
+    window.addEventListener(APP_SIDEBAR_EVENT, sync);
+    return () => window.removeEventListener(APP_SIDEBAR_EVENT, sync);
+  }, []);
 
   const reload = useCallback(async () => {
     if (!orgId) return;
@@ -154,9 +162,12 @@ export default function OrganizationPage() {
     const list = org?.members ?? [];
     const query = memberSearch.toLowerCase().trim();
     if (!query) return list;
+    const normalizedUsernameQuery = query.startsWith('@') ? query.slice(1) : query;
     return list.filter(
       (m) =>
         (m.user?.name ?? '').toLowerCase().includes(query) ||
+        (Boolean(normalizedUsernameQuery) &&
+          (m.user?.username ?? '').toLowerCase().includes(normalizedUsernameQuery)) ||
         (m.user?.email ?? '').toLowerCase().includes(query) ||
         m.role.toLowerCase().includes(query),
     );
@@ -192,23 +203,6 @@ export default function OrganizationPage() {
     }
   }
 
-  async function handleAddMember(e: React.FormEvent) {
-    e.preventDefault();
-    if (!orgId || !addMemberEmail.trim()) return;
-    setAddingMember(true);
-    try {
-      await organizationApi.addMember(orgId, addMemberEmail.trim());
-      showToast('Anggota berhasil ditambahkan ke organisasi.');
-      setAddMemberEmail('');
-      void reload();
-    } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      showToast(msg || 'Gagal menambahkan anggota.');
-    } finally {
-      setAddingMember(false);
-    }
-  }
-
   async function handleRemoveMember(userId: string, memberName: string) {
     if (!orgId) return;
     if (!window.confirm(`Yakin ingin mengeluarkan "${memberName}" dari organisasi?`)) return;
@@ -222,7 +216,7 @@ export default function OrganizationPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 pb-20">
+    <div className="mx-auto max-w-6xl space-y-6 pb-24">
       {/* Header Profile Organisasi */}
       <div className="relative overflow-hidden rounded-2xl border border-gray-100 bg-white p-6 shadow-sm transition hover:shadow-md">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
@@ -371,121 +365,6 @@ export default function OrganizationPage() {
             </p>
           </button>
         </div>
-      </div>
-
-      {/* Tabs Navigasi Modern */}
-      <div className="border-b border-gray-200">
-        <nav className="nice-scroll flex space-x-2 sm:space-x-6 overflow-x-auto pb-px" role="tablist" aria-label="Tab Organisasi">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'proposals'}
-            aria-controls="panel-proposals"
-            id="tab-proposals"
-            onClick={() => setActiveTab('proposals')}
-            className={`flex items-center gap-2 border-b-2 py-3 px-1 font-manrope text-sm font-semibold transition cursor-pointer whitespace-nowrap ${
-              activeTab === 'proposals'
-                ? 'border-perrific-violet text-perrific-violet'
-                : 'border-transparent text-gray-500 hover:text-perrific-graphite'
-            }`}
-          >
-            <span>Usulan Project</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                activeTab === 'proposals'
-                  ? 'bg-perrific-violet/10 text-perrific-violet'
-                  : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              {org.projectProposals?.length ?? 0}
-            </span>
-            {pendingProposalsCount > 0 && (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">
-                {pendingProposalsCount} Menunggu
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'tasks'}
-            aria-controls="panel-tasks"
-            id="tab-tasks"
-            onClick={() => setActiveTab('tasks')}
-            className={`flex items-center gap-2 border-b-2 py-3 px-1 font-manrope text-sm font-semibold transition cursor-pointer whitespace-nowrap ${
-              activeTab === 'tasks'
-                ? 'border-perrific-violet text-perrific-violet'
-                : 'border-transparent text-gray-500 hover:text-perrific-graphite'
-            }`}
-          >
-            <span>Task Terkirim</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                activeTab === 'tasks'
-                  ? 'bg-perrific-violet/10 text-perrific-violet'
-                  : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              {org.tasks?.length ?? 0}
-            </span>
-            {pendingTasksCount > 0 && (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">
-                {pendingTasksCount} Menunggu
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'teams'}
-            aria-controls="panel-teams"
-            id="tab-teams"
-            onClick={() => setActiveTab('teams')}
-            className={`flex items-center gap-2 border-b-2 py-3 px-1 font-manrope text-sm font-semibold transition cursor-pointer whitespace-nowrap ${
-              activeTab === 'teams'
-                ? 'border-perrific-violet text-perrific-violet'
-                : 'border-transparent text-gray-500 hover:text-perrific-graphite'
-            }`}
-          >
-            <span>Tim Terhubung</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                activeTab === 'teams'
-                  ? 'bg-perrific-violet/10 text-perrific-violet'
-                  : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              {visibleConnectedTeams.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'members'}
-            aria-controls="panel-members"
-            id="tab-members"
-            onClick={() => setActiveTab('members')}
-            className={`flex items-center gap-2 border-b-2 py-3 px-1 font-manrope text-sm font-semibold transition cursor-pointer whitespace-nowrap ${
-              activeTab === 'members'
-                ? 'border-perrific-violet text-perrific-violet'
-                : 'border-transparent text-gray-500 hover:text-perrific-graphite'
-            }`}
-          >
-            <span>Anggota</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                activeTab === 'members'
-                  ? 'bg-perrific-violet/10 text-perrific-violet'
-                  : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              {org.members?.length ?? 0}
-            </span>
-          </button>
-        </nav>
       </div>
 
       {/* Konten Tab 1: Usulan Project */}
@@ -934,35 +813,17 @@ export default function OrganizationPage() {
               <h2 className="font-manrope text-base font-bold text-perrific-graphite">Anggota Organisasi</h2>
               <p className="text-xs text-gray-400">Pengguna yang memiliki hak akses mengusulkan project & task</p>
             </div>
-          </div>
-
-          {/* Form Tambah Anggota Khusus Admin */}
-          {isOrgAdmin && (
-            <form
-              onSubmit={handleAddMember}
-              className="flex flex-col sm:flex-row gap-2 rounded-2xl border border-gray-100 bg-white p-3 shadow-sm"
-            >
-              <div className="relative flex-1">
-                <Mail size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                <input
-                  type="email"
-                  required
-                  value={addMemberEmail}
-                  onChange={(e) => setAddMemberEmail(e.target.value)}
-                  placeholder="Masukkan email pengguna untuk diundang ke organisasi..."
-                  className="w-full rounded-xl border border-gray-200 py-2 pl-8 pr-3 text-xs text-perrific-graphite focus:border-perrific-violet focus:outline-none"
-                />
-              </div>
+            {isOrgAdmin && (
               <button
-                type="submit"
-                disabled={addingMember || !addMemberEmail.trim()}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-perrific-violet px-4 py-2 font-manrope text-xs font-semibold text-white shadow-sm hover:bg-perrific-violet/90 disabled:opacity-50 transition cursor-pointer"
+                type="button"
+                onClick={() => setAddMemberOpen(true)}
+                className="flex items-center gap-1.5 self-start sm:self-auto rounded-xl bg-perrific-violet px-3.5 py-2 font-manrope text-xs font-semibold text-white shadow-sm hover:bg-perrific-violet/90 transition cursor-pointer"
               >
-                <UserPlus size={14} />
-                <span>{addingMember ? 'Menambahkan...' : 'Tambah Anggota'}</span>
+                <UserPlus size={14} strokeWidth={1.8} aria-hidden="true" />
+                <span>Tambah Anggota</span>
               </button>
-            </form>
-          )}
+            )}
+          </div>
 
           {/* Toolbar Pencarian Anggota */}
           {(org.members ?? []).length > 0 && (
@@ -972,7 +833,7 @@ export default function OrganizationPage() {
                 type="text"
                 value={memberSearch}
                 onChange={(e) => setMemberSearch(e.target.value)}
-                placeholder="Cari anggota berdasarkan nama, email, atau role..."
+                placeholder="Cari anggota berdasarkan nama, username, email, atau role..."
                 className="w-full rounded-xl border border-gray-200 bg-white py-2 pl-8 pr-3 text-xs text-perrific-graphite shadow-sm focus:border-perrific-violet focus:outline-none"
               />
               {memberSearch && (
@@ -1000,7 +861,10 @@ export default function OrganizationPage() {
                       <Avatar name={m.user?.name ?? 'Anggota'} src={m.user?.avatarUrl} size={36} />
                       <div>
                         <p className="font-manrope text-xs font-bold text-perrific-graphite">{m.user?.name}</p>
-                        <p className="text-[11px] text-gray-400">{m.user?.email}</p>
+                        <p className="text-[11px] text-gray-400">
+                          {m.user?.username ? `@${m.user.username} · ` : ''}
+                          {m.user?.email}
+                        </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-3">
@@ -1083,6 +947,64 @@ export default function OrganizationPage() {
           }}
         />
       )}
+
+      {/* Modal Tambah Anggota Organisasi */}
+      {addMemberOpen && (
+        <AddOrganizationMemberModal
+          organizationId={org.id}
+          onClose={() => setAddMemberOpen(false)}
+          onAdded={() => {
+            setAddMemberOpen(false);
+            void reload();
+          }}
+        />
+      )}
+
+      {/* Bottom-Center Pill Navigator */}
+      <div
+        className={`pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center px-3 transition-[left] duration-200 ${
+          sbCollapsed ? 'md:left-0' : 'md:left-64'
+        }`}
+      >
+        <div
+          className="pointer-events-auto nice-scroll flex max-w-full gap-1 overflow-x-auto rounded-full border border-gray-300 bg-white/95 p-1.5 shadow-[0_8px_24px_rgba(26,26,30,0.14)] backdrop-blur"
+          role="tablist"
+          aria-label="Navigasi organisasi"
+        >
+          {(
+            [
+              { id: 'proposals', label: 'Usulan Project', badge: pendingProposalsCount },
+              { id: 'tasks', label: 'Task Terkirim', badge: pendingTasksCount },
+              { id: 'teams', label: 'Tim Terhubung' },
+              { id: 'members', label: 'Anggota' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.id}
+              onClick={() => setActiveTab(t.id)}
+              className={`flex items-center gap-1.5 shrink-0 whitespace-nowrap rounded-full px-4 py-2 font-manrope text-xs font-semibold transition cursor-pointer ${
+                activeTab === t.id
+                  ? 'bg-perrific-graphite text-white'
+                  : 'text-gray-800 hover:bg-gray-200 hover:text-black'
+              }`}
+            >
+              <span>{t.label}</span>
+              {'badge' in t && t.badge > 0 && (
+                <span
+                  className={`flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold ${
+                    activeTab === t.id ? 'bg-amber-500 text-white' : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {t.badge}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

@@ -1,12 +1,15 @@
-import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, cleanup, within, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import OrganizationPage from './OrganizationPage';
 import { organizationApi } from '@/api/organizations';
 import { teamApi } from '@/api/teams';
+import { APP_SIDEBAR_EVENT } from '@/components/layout/AppLayout';
+
+const mockUseAuth = vi.fn();
 
 vi.mock('@/store/auth', () => ({
-  useAuth: () => ({ user: { id: 'u1', name: 'User 1' } }),
+  useAuth: () => mockUseAuth(),
 }));
 
 vi.mock('@/hooks/useNavLabels', () => ({
@@ -46,7 +49,7 @@ const mockOrgData = {
       userId: 'u1',
       role: 'ADMIN' as const,
       joinedAt: '2026-01-01',
-      user: { id: 'u1', name: 'Admin Purrific', email: 'admin@purrific.test' },
+      user: { id: 'u1', name: 'Admin Purrific', username: 'admin.purrific', email: 'admin@purrific.test' },
     },
     {
       id: 'm2',
@@ -54,7 +57,7 @@ const mockOrgData = {
       userId: 'u2',
       role: 'MEMBER' as const,
       joinedAt: '2026-01-01',
-      user: { id: 'u2', name: 'Member Purrific', email: 'member@purrific.test' },
+      user: { id: 'u2', name: 'Member Purrific', username: 'member.purrific', email: 'member@purrific.test' },
     },
   ],
   connectedTeams: [
@@ -169,10 +172,13 @@ const mockOrgData = {
 describe('OrganizationPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem('purrific:sidebar-collapsed');
+    mockUseAuth.mockReturnValue({ user: { id: 'u1', name: 'User 1' } });
   });
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem('purrific:sidebar-collapsed');
   });
 
   it('renders loading state initially', () => {
@@ -420,5 +426,197 @@ describe('OrganizationPage', () => {
 
     fireEvent.change(teamSelect, { target: { value: 't-1' } });
     expect(screen.getByText('Dewi Backend')).toBeTruthy();
+  });
+
+  it('renders bottom-center pill navigator with badges, syncs with KPI cards and sidebar collapse state', async () => {
+    localStorage.setItem('purrific:sidebar-collapsed', '0');
+    vi.mocked(organizationApi.get).mockResolvedValue(mockOrgData);
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Org Testing')).toBeTruthy();
+    });
+
+    // Underline tablist lama sudah dihapus
+    expect(screen.queryByRole('tablist', { name: 'Tab Organisasi' })).toBeNull();
+
+    // Bottom-center pill navigator
+    const tablist = screen.getByRole('tablist', { name: 'Navigasi organisasi' });
+    expect(tablist.className).toContain('rounded-full');
+    const wrapper = tablist.parentElement!;
+    expect(wrapper.className).toContain('fixed');
+    expect(wrapper.className).toContain('bottom-4');
+    expect(wrapper.className).toContain('md:left-64');
+    expect(wrapper.className).not.toContain('md:left-0');
+
+    // Sync dengan APP_SIDEBAR_EVENT / localStorage
+    localStorage.setItem('purrific:sidebar-collapsed', '1');
+    act(() => {
+      window.dispatchEvent(new Event(APP_SIDEBAR_EVENT));
+    });
+    expect(wrapper.className).toContain('md:left-0');
+    expect(wrapper.className).not.toContain('md:left-64');
+
+    localStorage.setItem('purrific:sidebar-collapsed', '0');
+    act(() => {
+      window.dispatchEvent(new Event(APP_SIDEBAR_EVENT));
+    });
+    expect(wrapper.className).toContain('md:left-64');
+
+    // 4 tab items beserta badge pending
+    const tabs = within(tablist).getAllByRole('tab');
+    expect(tabs).toHaveLength(4);
+
+    const proposalsTab = within(tablist).getByRole('tab', { name: /Usulan Project/i });
+    const tasksTab = within(tablist).getByRole('tab', { name: /Task Terkirim/i });
+    const teamsTab = within(tablist).getByRole('tab', { name: /Tim Terhubung/i });
+    const membersTab = within(tablist).getByRole('tab', { name: /Anggota/i });
+
+    expect(proposalsTab.textContent).toContain('1');
+    expect(tasksTab.textContent).toContain('1');
+    expect(proposalsTab.getAttribute('aria-selected')).toBe('true');
+    expect(tasksTab.getAttribute('aria-selected')).toBe('false');
+
+    // Klik pill tab untuk berpindah konten & aria-selected
+    fireEvent.click(tasksTab);
+    expect(tasksTab.getAttribute('aria-selected')).toBe('true');
+    expect(proposalsTab.getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByText('Daftar Task Terkirim')).toBeTruthy();
+
+    fireEvent.click(teamsTab);
+    expect(teamsTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('Tim yang Terhubung')).toBeTruthy();
+
+    fireEvent.click(membersTab);
+    expect(membersTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('heading', { name: 'Anggota Organisasi' })).toBeTruthy();
+
+    // Sinkronisasi dengan kartu KPI header
+    fireEvent.click(screen.getByRole('button', { name: /Lihat Usulan Project/i }));
+    expect(proposalsTab.getAttribute('aria-selected')).toBe('true');
+    expect(membersTab.getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByText('Daftar Usulan Project')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Lihat Anggota Organisasi/i }));
+    expect(membersTab.getAttribute('aria-selected')).toBe('true');
+    expect(proposalsTab.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('displays @username, filters by @username, removes inline email form, and adds member via modal', async () => {
+    vi.mocked(organizationApi.get)
+      .mockResolvedValueOnce(mockOrgData)
+      .mockResolvedValueOnce({
+        ...mockOrgData,
+        members: [
+          ...mockOrgData.members,
+          {
+            id: 'm3',
+            organizationId: 'org-1',
+            userId: 'u3',
+            role: 'MEMBER' as const,
+            joinedAt: '2026-12-02',
+            user: {
+              id: 'u3',
+              name: 'Budi Baru',
+              username: 'budi.baru',
+              email: 'budi.baru@purrific.test',
+            },
+          },
+        ],
+      });
+    vi.mocked(organizationApi.addMember).mockResolvedValue({
+      id: 'm3',
+      organizationId: 'org-1',
+      userId: 'u3',
+      role: 'MEMBER',
+      joinedAt: '2026-12-02',
+      user: {
+        id: 'u3',
+        name: 'Budi Baru',
+        username: 'budi.baru',
+        email: 'budi.baru@purrific.test',
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Org Testing')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Anggota$/i }));
+
+    // Form input email inline sudah dihapus
+    expect(
+      screen.queryByPlaceholderText(/Masukkan email pengguna untuk diundang ke organisasi\.\.\./i),
+    ).toBeNull();
+
+    // Menampilkan @username pada daftar anggota
+    expect(screen.getByText(/@admin\.purrific/)).toBeTruthy();
+    expect(screen.getByText(/@member\.purrific/)).toBeTruthy();
+
+    // Filter anggota menggunakan @username
+    const memberSearchInput = screen.getByPlaceholderText(/Cari anggota/i);
+    fireEvent.change(memberSearchInput, { target: { value: '@member.purrific' } });
+    expect(screen.getByText('Member Purrific')).toBeTruthy();
+    expect(screen.queryByText('Admin Purrific')).toBeNull();
+
+    fireEvent.change(memberSearchInput, { target: { value: '' } });
+
+    // Klik tombol Tambah Anggota pada header membuka AddOrganizationMemberModal
+    fireEvent.click(screen.getByRole('button', { name: /Tambah Anggota/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Tambah Anggota Organisasi' });
+    expect(within(dialog).getByText('Tambah Anggota Organisasi')).toBeTruthy();
+
+    // Submit @budi.baru melalui modal
+    const identifierInput = within(dialog).getByLabelText(/Email atau Username/i);
+    fireEvent.change(identifierInput, { target: { value: '@budi.baru' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Tambah Anggota/i }));
+
+    await waitFor(() => {
+      expect(organizationApi.addMember).toHaveBeenCalledWith('org-1', '@budi.baru');
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Tambah Anggota Organisasi' })).toBeNull();
+      expect(organizationApi.get).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('Budi Baru')).toBeTruthy();
+      expect(screen.getByText(/@budi\.baru/)).toBeTruthy();
+    });
+  });
+
+  it('hides Tambah Anggota button in Anggota tab for non-admin organization members', async () => {
+    mockUseAuth.mockReturnValue({ user: { id: 'u2', name: 'Member Purrific' } });
+    vi.mocked(organizationApi.get).mockResolvedValue(mockOrgData);
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Org Testing')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Anggota$/i }));
+    expect(screen.getByText('Admin Purrific')).toBeTruthy();
+    expect(screen.getByText('Member Purrific')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Tambah Anggota/i })).toBeNull();
   });
 });
