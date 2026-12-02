@@ -24,9 +24,12 @@ describe('validateMemberIdentifier', () => {
     expect(validateMemberIdentifier(`@${'a'.repeat(30)}`)).toBeNull();
   });
 
-  it('rejects empty, malformed email, too-long or invalid-character usernames', () => {
+  it('rejects empty, bare @, malformed email, out-of-range or invalid-character usernames', () => {
     expect(validateMemberIdentifier('')).toBe('Email atau username wajib diisi.');
     expect(validateMemberIdentifier('   ')).toBe('Email atau username wajib diisi.');
+    expect(validateMemberIdentifier('@')).toBe(
+      'Username harus 3–30 karakter (huruf kecil, angka, titik, atau underscore).',
+    );
     expect(validateMemberIdentifier('invalid@')).toBe('Format email tidak valid.');
     expect(validateMemberIdentifier('@ab')).toBe(
       'Username harus 3–30 karakter (huruf kecil, angka, titik, atau underscore).',
@@ -238,5 +241,85 @@ describe('AddOrganizationMemberModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Tutup' }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('wires aria-invalid and aria-describedby between input, helper text, and error alert', () => {
+    render(
+      <AddOrganizationMemberModal organizationId="org-1" onClose={vi.fn()} onAdded={vi.fn()} />,
+    );
+
+    const input = screen.getByLabelText(/Email atau Username/i);
+    const submitBtn = screen.getByRole('button', { name: /Tambah Anggota/i });
+    expect(submitBtn.className).toContain('disabled:cursor-not-allowed');
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(input.getAttribute('aria-describedby')).toBe('org-member-identifier-help');
+    expect(document.getElementById('org-member-identifier-help')).toBeTruthy();
+
+    fireEvent.submit(input.closest('form')!);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toBe(
+      'org-member-identifier-help org-member-identifier-error',
+    );
+    const errorEl = document.getElementById('org-member-identifier-error');
+    expect(errorEl).toBeTruthy();
+    expect(errorEl?.getAttribute('role')).toBe('alert');
+
+    fireEvent.change(input, { target: { value: 'a' } });
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(input.getAttribute('aria-describedby')).toBe('org-member-identifier-help');
+  });
+
+  it('blocks Esc, backdrop click, Tutup, and Batal while submitting and re-enables once settled', async () => {
+    let rejectRequest!: (reason?: unknown) => void;
+    vi.mocked(organizationApi.addMember).mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectRequest = reject;
+        }),
+    );
+
+    const onClose = vi.fn();
+    render(
+      <AddOrganizationMemberModal organizationId="org-1" onClose={onClose} onAdded={vi.fn()} />,
+    );
+
+    const input = screen.getByLabelText(/Email atau Username/i);
+    fireEvent.change(input, { target: { value: 'budi@purrific.test' } });
+    fireEvent.submit(input.closest('form')!);
+
+    const closeBtn = screen.getByRole('button', { name: 'Tutup' }) as HTMLButtonElement;
+    const cancelBtn = screen.getByRole('button', { name: 'Batal' }) as HTMLButtonElement;
+    expect(closeBtn.disabled).toBe(true);
+    expect(cancelBtn.disabled).toBe(true);
+    expect(closeBtn.className).toContain('disabled:opacity-50');
+    expect(closeBtn.className).toContain('disabled:cursor-not-allowed');
+    expect(cancelBtn.className).toContain('disabled:opacity-50');
+    expect(cancelBtn.className).toContain('disabled:cursor-not-allowed');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.mouseDown(screen.getByRole('dialog'));
+    fireEvent.click(closeBtn);
+    fireEvent.click(cancelBtn);
+    expect(onClose).not.toHaveBeenCalled();
+
+    rejectRequest({ response: { data: { message: 'Gagal sementara' } } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBe('Gagal sementara');
+      expect(closeBtn.disabled).toBe(false);
+      expect(cancelBtn.disabled).toBe(false);
+    });
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.mouseDown(screen.getByRole('dialog'));
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(closeBtn);
+    expect(onClose).toHaveBeenCalledTimes(3);
+
+    fireEvent.click(cancelBtn);
+    expect(onClose).toHaveBeenCalledTimes(4);
   });
 });

@@ -619,4 +619,71 @@ describe('OrganizationPage', () => {
     expect(screen.getByText('Member Purrific')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Tambah Anggota/i })).toBeNull();
   });
+
+  it('renders member with username null cleanly, truncates long rows, and filters by plain username and bare @', async () => {
+    vi.mocked(organizationApi.get).mockResolvedValue({
+      ...mockOrgData,
+      members: [
+        ...mockOrgData.members,
+        {
+          id: 'm3',
+          organizationId: 'org-1',
+          userId: 'u3',
+          role: 'MEMBER' as const,
+          joinedAt: '2026-12-02',
+          user: {
+            id: 'u3',
+            name: 'Tanpa Username Panjang Sekali',
+            username: null,
+            email: 'nouser@purrific.test',
+          },
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/org/org-1']}>
+        <Routes>
+          <Route path="/org/:orgId" element={<OrganizationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Org Testing')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Anggota$/i }));
+
+    const noUserNameEl = screen.getByText('Tanpa Username Panjang Sekali');
+    const noUserSubtitleEl = screen.getByText('nouser@purrific.test');
+    expect(noUserSubtitleEl.textContent).toBe('nouser@purrific.test');
+    expect(screen.queryByText(/@null/)).toBeNull();
+    expect(noUserSubtitleEl.textContent).not.toContain(' · ');
+
+    // Verifikasi truncation & layout mobile pada baris anggota
+    expect(noUserNameEl.className).toContain('truncate');
+    expect(noUserSubtitleEl.className).toContain('truncate');
+    const textWrapper = noUserNameEl.parentElement!;
+    expect(textWrapper.className).toContain('min-w-0');
+    const leftWrapper = textWrapper.parentElement!;
+    expect(leftWrapper.className).toContain('min-w-0');
+    expect(leftWrapper.className).toContain('flex-1');
+    const row = leftWrapper.parentElement!;
+    const rightControls = row.lastElementChild!;
+    expect(rightControls.className).toContain('shrink-0');
+
+    // Pencarian plain username (tanpa @)
+    const memberSearchInput = screen.getByPlaceholderText(/Cari anggota/i);
+    fireEvent.change(memberSearchInput, { target: { value: 'member.purrific' } });
+    expect(screen.getByText('Member Purrific')).toBeTruthy();
+    expect(screen.queryByText('Admin Purrific')).toBeNull();
+    expect(screen.queryByText('Tanpa Username Panjang Sekali')).toBeNull();
+
+    // Pencarian '@' tunggal tetap menampilkan seluruh anggota dengan bersih
+    fireEvent.change(memberSearchInput, { target: { value: '@' } });
+    expect(screen.getByText('Admin Purrific')).toBeTruthy();
+    expect(screen.getByText('Member Purrific')).toBeTruthy();
+    expect(screen.getByText('Tanpa Username Panjang Sekali')).toBeTruthy();
+  });
 });

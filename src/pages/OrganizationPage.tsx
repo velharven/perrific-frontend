@@ -856,18 +856,24 @@ export default function OrganizationPage() {
             ) : (
               <div className="divide-y divide-gray-100">
                 {filteredMembers.map((m) => (
-                  <div key={m.id} className="flex items-center justify-between px-4 py-3.5 transition hover:bg-gray-50/50">
-                    <div className="flex items-center gap-3">
+                  <div
+                    key={m.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-gray-50/50"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
                       <Avatar name={m.user?.name ?? 'Anggota'} src={m.user?.avatarUrl} size={36} />
-                      <div>
-                        <p className="font-manrope text-xs font-bold text-perrific-graphite">{m.user?.name}</p>
-                        <p className="text-[11px] text-gray-400">
-                          {m.user?.username ? `@${m.user.username} · ` : ''}
-                          {m.user?.email}
+                      <div className="min-w-0">
+                        <p className="truncate font-manrope text-xs font-bold text-perrific-graphite">
+                          {m.user?.name}
+                        </p>
+                        <p className="truncate text-[11px] text-gray-400">
+                          {[m.user?.username ? `@${m.user.username}` : null, m.user?.email]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex shrink-0 items-center gap-3">
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
                           m.role === 'ADMIN'
